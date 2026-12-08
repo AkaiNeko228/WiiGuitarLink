@@ -259,20 +259,28 @@ static void draw_tilt(const ui_state *st)
 	char buf[24];
 	int cx = RP_X + RP_W / 2, cy = HW_Y + 202, r = 50;
 	rrect(RP_X, HW_Y + 120, RP_W, 92, 12, C_PANEL);
-	label(RP_X + 10, HW_Y + 128, "INCLINACAO");
-	snprintf(buf, sizeof(buf), "%d\xF8", st->pitch);
+	const ui_calib *cb = &st->calib;
+	bool use_roll = cb->has && cb->axis_roll;
+	int v = use_roll ? st->roll : st->pitch;
+	label(RP_X + 10, HW_Y + 128, use_roll ? "INCLINACAO (roll)" : "INCLINACAO");
+	snprintf(buf, sizeof(buf), "%d\xF8", v);
 	text_r(RP_X + RP_W - 10, HW_Y + 128, buf, 1, C_TEXT);
 
 	ring_a(cx, cy, r - 6, r, C_PANEL_HI, 256, true);
-	/* faixa "levantada" (acima de 45 graus) */
-	for (int a = 45; a <= 90; a++) {
+	/* faixa "levantada": a partir do limite calibrado */
+	int a0 = 45, a1 = 90;
+	if (cb->has) {
+		int up = use_roll ? cb->up_roll : cb->up_pitch, rest = use_roll ? cb->rest_roll : cb->rest_pitch;
+		if (up >= rest) { a0 = cb->threshold; a1 = 90; } else { a0 = -90; a1 = cb->threshold; }
+	}
+	for (int a = a0 < -90 ? -90 : a0; a <= (a1 > 90 ? 90 : a1); a++) {
 		float rad = (90 - a) * 3.14159f / 180.0f;
 		for (int rr = r - 6; rr <= r; rr++)
 			px(cx + (int)(cosf(rad) * rr), cy - (int)(sinf(rad) * rr), mix(C_ACCENT, C_PANEL, 90));
 	}
-	int p = st->pitch < -90 ? -90 : (st->pitch > 90 ? 90 : st->pitch);
+	int p = v < -90 ? -90 : (v > 90 ? 90 : v);
 	float rad = (90 - p) * 3.14159f / 180.0f;  /* -90 = esquerda, 0 = cima, 90 = direita */
-	uint32_t nc = p >= 45 ? C_ACCENT : C_TEXT;
+	uint32_t nc = st->tilt_on ? C_ACCENT : C_TEXT;
 	thick_line((float)cx, (float)cy, cx + cosf(rad) * (r - 12), cy - sinf(rad) * (r - 12), 2, nc);
 	circle(cx, cy, 6, nc);
 }
@@ -339,9 +347,88 @@ static void draw_header(const ui_state *st)
 static void draw_footer(const ui_state *st)
 {
 	char buf[96];
-	snprintf(buf, sizeof(buf), "HOME: sair      pacotes: %lu      envio: %d",
-	         (unsigned long)st->packets, st->send_ret);
+	snprintf(buf, sizeof(buf), "HOME: sair   1+2: calibrar   pacotes: %lu   envio: %d   %s",
+	         (unsigned long)st->packets, st->send_ret,
+	         !st->calib.has ? "sem calib." : (st->calib.save_result < 0 ? "calib. nao salva" : "calib. ok"));
 	text(32, 440, buf, 1, C_FAINT);
+}
+
+/* ---------------------------------------------------------- calibragem */
+static void value_box(int x, int y, int w, const char *name, int v)
+{
+	char buf[16];
+	rrect(x, y, w, 62, 12, C_PANEL);
+	text(x + 12, y + 8, name, 1, C_DIM);
+	snprintf(buf, sizeof(buf), "%d\xF8", v);
+	text(x + 12, y + 26, buf, 2, C_TEXT);
+}
+
+static void draw_calib(const ui_state *st)
+{
+	const ui_calib *c = &st->calib;
+	char buf[96];
+	int x0 = HW_X, w = 576, y0 = HW_Y;
+	rrect(x0, y0, w, HW_H, 14, 0x100E1A);
+
+	text(x0 + 20, y0 + 16, "CALIBRAGEM", 2, C_TEXT);
+	for (int i = 0; i < 4; i++) {
+		uint32_t col = i < c->step ? C_OK : (i == c->step ? C_ACCENT : C_PANEL_HI);
+		circle(x0 + w - 104 + i * 26, y0 + 32, 8, col);
+	}
+
+	static const char *head[] = { "Guitarra na posicao normal", "Levante o braco da guitarra",
+	                              "Solte o whammy", "Whammy ate o fundo", "Calibragem pronta!" };
+	static const char *sub[]  = { "segure como voce toca e confirme",
+	                              "como para ativar o Star Power, e confirme",
+	                              "deixe a alavanca parada e confirme",
+	                              "segure a alavanca no fundo e confirme",
+	                              "confira os valores e salve" };
+	text(x0 + 20, y0 + 64, head[c->step], 2, c->step == CAL_DONE ? C_OK : C_TEXT);
+	text(x0 + 20, y0 + 100, sub[c->step], 1, C_DIM);
+
+	int y = y0 + 128;
+	if (c->step <= CAL_UP) {
+		value_box(x0 + 20, y, 170, "PITCH (agora)", st->pitch);
+		value_box(x0 + 200, y, 170, "ROLL (agora)", st->roll);
+		if (c->step == CAL_UP) {
+			text(x0 + 392, y + 8, "PARADO (gravado)", 1, C_DIM);
+			snprintf(buf, sizeof(buf), "pitch %d  roll %d", c->rest_pitch, c->rest_roll);
+			text(x0 + 392, y + 32, buf, 1, C_TEXT);
+		}
+	} else if (c->step <= CAL_WMAX) {
+		snprintf(buf, sizeof(buf), "WHAMMY (agora): %d", c->whammy_raw);
+		text(x0 + 20, y, buf, 1, C_DIM);
+		rrect(x0 + 20, y + 22, w - 40, 22, 11, C_PANEL);
+		int fw = c->whammy_raw * (w - 40) / 255;
+		if (fw > 22) rrect(x0 + 20, y + 22, fw, 22, 11, C_ACCENT);
+		if (c->step == CAL_WMAX) {
+			int mx = x0 + 20 + c->wmin * (w - 40) / 255;
+			rect(mx - 1, y + 16, 3, 34, C_WAIT);
+			snprintf(buf, sizeof(buf), "solto = %d", c->wmin);
+			text(mx + 6, y + 52, buf, 1, C_WAIT);
+		}
+	} else {
+		int up = c->axis_roll ? c->up_roll : c->up_pitch;
+		int rest = c->axis_roll ? c->rest_roll : c->rest_pitch;
+		snprintf(buf, sizeof(buf), "Inclinacao: eixo %s, parado %d\xF8, levantado %d\xF8",
+		         c->axis_roll ? "roll" : "pitch", rest, up);
+		text(x0 + 20, y, buf, 1, C_TEXT);
+		snprintf(buf, sizeof(buf), "Star Power quando passar de %d\xF8", c->threshold);
+		text(x0 + 20, y + 20, buf, 1, C_ACCENT);
+		snprintf(buf, sizeof(buf), "Whammy: solto %d, no fundo %d", c->wmin, c->wmax);
+		text(x0 + 20, y + 48, buf, 1, C_TEXT);
+		if (c->small_tilt)
+			text(x0 + 20, y + 76, "Aviso: a inclinacao mudou pouco. Volte e levante mais.", 1, C_WAIT);
+		if (c->wmax - c->wmin < 30)
+			text(x0 + 20, y + 94, "Aviso: o whammy mudou pouco. Volte e aperte ate o fundo.", 1, C_WAIT);
+	}
+
+	int hy = y0 + HW_H - 32;
+	rrect(x0 + 20, hy, 14, 14, 3, LANE[0]);
+	text(x0 + 40, hy - 1, c->step == CAL_DONE ? "VERDE/A: salvar" : "VERDE/A: confirmar", 1, C_TEXT);
+	rrect(x0 + 230, hy, 14, 14, 3, LANE[1]);
+	text(x0 + 250, hy - 1, "VERMELHO/B: voltar", 1, C_TEXT);
+	text(x0 + 440, hy - 1, "1+2: sair", 1, C_DIM);
 }
 
 /* --------------------------------------------------------------- tudo */
@@ -355,7 +442,9 @@ void ui_draw(uint32_t *fb, const ui_state *st)
 	draw_header(st);
 
 	const ui_player *p = &st->players[st->sel];
-	if (!p->present || !p->guitar) {
+	if (st->calib.active) {
+		draw_calib(st);
+	} else if (!p->present || !p->guitar) {
 		rrect(HW_X, HW_Y, 576, HW_H, 14, 0x100E1A);
 		text_c(320, HW_Y + 100, !p->present ? "Conecte um Wiimote" : "Encaixe a guitarra no Wiimote", 2, C_DIM);
 		text_c(320, HW_Y + 140, "(qualquer jogador com guitarra aparece aqui)", 1, C_FAINT);

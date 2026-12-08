@@ -40,13 +40,18 @@
         "minus": "space",
         "tilt": "space",
         "whammy": "",
-        "joy_up": "up",
-        "joy_down": "down",
-        "joy_left": "left",
-        "joy_right": "right",
+        "joy_up": "",
+        "joy_down": "",
+        "joy_left": "",
+        "joy_right": "",
         "wm_a": "enter",
         "wm_b": "",
         "wm_1": ""
+      },
+      "emote_wheel": {
+        "key": "b",
+        "mouse_distance": 300,
+        "open_delay_ms": 80
       }
     }
   },

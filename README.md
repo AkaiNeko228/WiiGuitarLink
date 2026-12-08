@@ -13,6 +13,14 @@ Baixe o zip pronto na aba **[Releases](../../releases)**.
 Na TV: status da conexão com o PC, os 4 Wiimotes com bateria, os trastes acendendo, as notas que você toca subindo
 pela pista (com cauda nas notas longas), palheta, whammy e inclinação.
 
+### Calibragem (1 + 2 no Wiimote)
+Aperte **1 e 2 juntos** para abrir a calibragem: guitarra parada → levantada → whammy solto → whammy no fundo.
+**Verde** (ou A) confirma, **vermelho** (ou B) volta. O Wii escolhe sozinho o eixo da inclinação, calcula o limite
+do Star Power e passa a mandar o whammy já calibrado (0 a 100%). Fica salvo em `calib.txt` na pasta do app no SD.
+Durante a calibragem a guitarra não manda nada para o jogo.
+
+![Calibragem](docs/calibragem.png)
+
 ## Conteúdo
 
 | Pasta | O que é |
@@ -51,7 +59,11 @@ No Clone Hero, em **Settings > Controls**, adicione um teclado e configure cada 
 python wiiguitar_receiver.py IP_DO_WII -p fortnite
 ```
 No teclado o Fortnite não tem palheta, então o programa só aperta a tecla do traste (**D F J K L**) **quando você
-palheta**; notas longas: segure o traste. **−** = Overdrive (Espaço), **+** = Esc, analógico = setas.
+palheta**; notas longas: segure o traste. **−** ou inclinar = Overdrive (Espaço), **+** = Esc.
+
+**Emotes:** inclinar o joystick da guitarra segura o **B** (roda de emotes) e move o mouse naquela direção (8
+direções); soltar o joystick solta o B e usa o emote. Ajuste em `config.json` → `emote_wheel` (`key`,
+`mouse_distance`, `open_delay_ms`).
 O Fortnite precisa estar em foco.
 
 ### Fortnite Festival como guitarra (modos Pro) — experimental
@@ -83,6 +95,8 @@ Teclas, limites e perfis ficam em `pc/config.json`. A inclinação usa `tilt_axi
 UDP. O PC manda `WGHI` para o Wii na porta **4242** a cada segundo; o Wii responde para o IP do PC na porta
 **4243** com pacotes de 18 bytes (big-endian): `"WGTR"`, versão, jogador, botões (u16), whammy (u8), flags,
 pitch (s16), roll (s16), sequência (u32). Enviados quando algo muda e a cada 50 ms.
+Flags: bit0 = guitarra conectada, bit1 = inclinada, bit2 = calibrado (com bit2, o PC usa o bit1 e o whammy como
+vieram, sem os limites do `config.json`).
 
 ## Compilar
 

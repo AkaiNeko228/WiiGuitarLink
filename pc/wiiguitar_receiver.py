@@ -60,6 +60,10 @@ class MOUSEINPUT(ctypes.Structure):
                 ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
 
 
+INPUT_MOUSE = 0
+MOUSEEVENTF_MOVE = 0x0001
+
+
 class _INPUTUNION(ctypes.Union):
     _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT)]
 
@@ -125,6 +129,61 @@ class Keyboard:
         for name in list(self.down):
             self.release(name)
 
+    def mouse_move(self, dx, dy):
+        if not dx and not dy:
+            return
+        if self.dry_run:
+            print(f"  [mouse] move {dx:+d} {dy:+d}")
+            return
+        inp = INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(int(dx), int(dy), 0, MOUSEEVENTF_MOVE, 0, 0))
+        user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+
+class EmoteWheel:
+    """Joystick da guitarra -> roda de emotes do Fortnite.
+    Inclinou o joystick: segura a tecla de emote (B) e, depois que a roda abre,
+    move o mouse na direcao do joystick. Soltou: solta a tecla (usa o emote)."""
+
+    def __init__(self, kb, cfg):
+        self.kb = kb
+        self.key = cfg.get("key", "b")
+        self.dist = cfg.get("mouse_distance", 300)
+        self.delay = cfg.get("open_delay_ms", 80) / 1000.0
+        self.open = False
+        self.opened_at = 0.0
+        self.target = (0, 0)
+        self.moved = (0, 0)
+
+    def update(self, active, now):
+        dx = (1 if active.get("joy_right") else 0) - (1 if active.get("joy_left") else 0)
+        dy = (1 if active.get("joy_down") else 0) - (1 if active.get("joy_up") else 0)
+        if dx or dy:
+            n = (dx * dx + dy * dy) ** 0.5
+            self.target = (round(dx / n * self.dist), round(dy / n * self.dist))
+            if not self.open:
+                self.kb.press(self.key)
+                self.open = True
+                self.opened_at = now
+                self.moved = (0, 0)
+        elif self.open:
+            self._apply()           # garante que o mouse chegou antes de soltar
+            self.kb.release(self.key)
+            self.open = False
+
+    def _apply(self):
+        mx, my = self.target[0] - self.moved[0], self.target[1] - self.moved[1]
+        self.kb.mouse_move(mx, my)
+        self.moved = self.target
+
+    def tick(self, now):
+        if self.open and now - self.opened_at >= self.delay and self.target != self.moved:
+            self._apply()
+
+    def reset(self):
+        if self.open:
+            self.kb.release(self.key)
+            self.open = False
+
 
 # ----------------------------------------------------------------------------
 # Tradutores: estado da guitarra -> teclas
@@ -132,10 +191,11 @@ class Keyboard:
 class Mapper:
     """Modo "direct" (Clone Hero): cada botao segurado = tecla segurada."""
 
-    def __init__(self, kb, keys):
+    def __init__(self, kb, keys, emote=None):
         self.kb = kb
         self.keys = keys
         self.pending = []   # (quando, tecla) para re-apertos atrasados
+        self.emote = emote
 
     def key(self, action):
         return self.keys.get(action) or ""
@@ -157,8 +217,12 @@ class Mapper:
         self.active = active
         for action, on in active.items():
             self.set_action(action, on)
+        if self.emote:
+            self.emote.update(active, now)
 
     def tick(self, now):
+        if self.emote:
+            self.emote.tick(now)
         due = [p for p in self.pending if p[0] <= now]
         self.pending = [p for p in self.pending if p[0] > now]
         for _, k in due:
@@ -170,8 +234,8 @@ class StrumMapper(Mapper):
     quando voce palheta. A tecla fica segurada enquanto o traste estiver
     segurado (para notas longas)."""
 
-    def __init__(self, kb, keys, grace_ms):
-        super().__init__(kb, keys)
+    def __init__(self, kb, keys, grace_ms, emote=None):
+        super().__init__(kb, keys, emote)
         self.grace = grace_ms / 1000.0
         self.prev = {}
         self.last_strum = -1.0
@@ -213,6 +277,8 @@ class StrumMapper(Mapper):
             if action in FRETS:
                 continue
             self.set_action(action, on)
+        if self.emote:
+            self.emote.update(active, now)
         self.prev = dict(active)
 
 
@@ -224,15 +290,22 @@ def load_config(path):
         for action, k in prof["keys"].items():
             if k and k not in VK:
                 sys.exit(f"Tecla desconhecida em config.json: '{k}' (acao '{action}')")
+        ek = prof.get("emote_wheel", {}).get("key") if prof.get("emote_wheel") else None
+        if ek and ek not in VK:
+            sys.exit(f"Tecla de emote desconhecida em config.json: '{ek}'")
     return cfg
 
 
 def decode(data, cfg):
     magic, ver, player, buttons, whammy, flags, pitch, roll, seq = PACKET.unpack(data)
     active = {name: bool(buttons & (1 << i)) for i, name in enumerate(BUTTON_BITS)}
-    tilt_val = pitch if cfg.get("tilt_axis", "pitch") == "pitch" else roll
-    th = cfg.get("tilt_threshold", 45)
-    active["tilt"] = tilt_val >= th if th >= 0 else tilt_val <= th
+    if flags & 4:
+        # o Wii foi calibrado (1 + 2 no Wiimote): ele mesmo diz se esta inclinada
+        active["tilt"] = bool(flags & 2)
+    else:
+        tilt_val = pitch if cfg.get("tilt_axis", "pitch") == "pitch" else roll
+        th = cfg.get("tilt_threshold", 45)
+        active["tilt"] = tilt_val >= th if th >= 0 else tilt_val <= th
     active["whammy"] = whammy >= cfg.get("whammy_threshold", 60)
     return player, seq, flags, whammy, pitch, roll, active
 
@@ -261,10 +334,11 @@ def main():
     player = (args.player or cfg.get("player", 1)) - 1
 
     kb = Keyboard(dry_run=args.dry_run)
+    emote = EmoteWheel(kb, prof["emote_wheel"]) if prof.get("emote_wheel") else None
     if prof.get("mode") == "strum":
-        mapper = StrumMapper(kb, prof["keys"], cfg.get("strum_grace_ms", 40))
+        mapper = StrumMapper(kb, prof["keys"], cfg.get("strum_grace_ms", 40), emote)
     else:
-        mapper = Mapper(kb, prof["keys"])
+        mapper = Mapper(kb, prof["keys"], emote)
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("0.0.0.0", 4243))   # o Wii envia para a porta 4243
@@ -321,6 +395,8 @@ def main():
                 mapper.tick(now)
 
             if connected and last_packet and now - last_packet > RELEASE_TIMEOUT:
+                if mapper.emote:
+                    mapper.emote.reset()
                 kb.release_all()
                 mapper.pending.clear()
                 print("Sem sinal do Wii... (teclas soltas)")

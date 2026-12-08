@@ -187,9 +187,18 @@ namespace FestivalInstrumentMapper.Devices
             // inclinação: positivo = braço da guitarra para cima
             short pitch = BinaryPrimitives.ReadInt16BigEndian(p.AsSpan(10));
             short roll = BinaryPrimitives.ReadInt16BigEndian(p.AsSpan(12));
-            int value = _settings.tilt_axis == "roll" ? roll : pitch;
-            int th = _settings.tilt_threshold;
-            bool tilted = th >= 0 ? value >= th : value <= th;
+            bool tilted;
+            if ((p[9] & 4) != 0)
+            {
+                // Wii calibrado (1 + 2 no Wiimote): ele mesmo diz se esta inclinada
+                tilted = (p[9] & 2) != 0;
+            }
+            else
+            {
+                int value = _settings.tilt_axis == "roll" ? roll : pitch;
+                int th = _settings.tilt_threshold;
+                tilted = th >= 0 ? value >= th : value <= th;
+            }
             gp.RightThumbY = tilted ? short.MaxValue : (short)0;
 
             return true;

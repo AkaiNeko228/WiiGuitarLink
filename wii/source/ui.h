@@ -26,6 +26,25 @@ typedef struct {
 	int battery;       /* 0-100, ou -1 se desconhecido */
 } ui_player;
 
+/* tela de calibragem (1 + 2 no Wiimote) */
+enum { CAL_REST = 0, CAL_UP, CAL_WMIN, CAL_WMAX, CAL_DONE };
+
+typedef struct {
+	bool active;
+	int step;                    /* CAL_* */
+	int whammy_raw;              /* 0-255 sem calibragem */
+	int rest_pitch, rest_roll;   /* gravados nos passos */
+	int up_pitch, up_roll;
+	int wmin, wmax;
+	/* resultado (calculado no passo CAL_DONE) */
+	bool axis_roll;
+	int threshold;
+	bool small_tilt;             /* diferenca pequena demais: aviso */
+	/* calibragem atual em uso */
+	bool has;
+	int save_result;             /* 0 = nao salvo, 1 = salvo, -1 = erro */
+} ui_calib;
+
 typedef struct {
 	char wii_ip[16];
 	char pc_ip[16];
@@ -39,6 +58,9 @@ typedef struct {
 	uint16_t buttons;  /* do jogador em destaque */
 	int whammy;        /* 0-255 */
 	int pitch, roll;   /* graus */
+	bool tilt_on;      /* inclinacao ativa (Star Power) */
+
+	ui_calib calib;
 
 	uint32_t now_ms;
 } ui_state;

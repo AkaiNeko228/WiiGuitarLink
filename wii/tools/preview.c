@@ -75,5 +75,36 @@ int main(int argc, char **argv)
 	ui_feed(&st);
 	ui_draw(fb, &st);
 	save(dir, "aguardando");
+
+	/* calibragem: passo "levante" e resumo */
+	memset(&st, 0, sizeof(st));
+	strcpy(st.wii_ip, "192.168.0.50");
+	strcpy(st.pc_ip, "192.168.0.10");
+	st.pc_ok = true; st.send_ret = 18;
+	st.players[0] = (ui_player){ true, true, 72 };
+	st.pitch = 52; st.roll = 31;
+	st.calib.active = true;
+	st.calib.step = CAL_UP;
+	st.calib.rest_pitch = -9; st.calib.rest_roll = 30;
+	st.now_ms = 60000;
+	ui_draw(fb, &st);
+	save(dir, "calib_levante");
+
+	st.calib.step = CAL_WMAX;
+	st.calib.wmin = 38; st.calib.whammy_raw = 231;
+	ui_draw(fb, &st);
+	save(dir, "calib_whammy");
+
+	st.calib.step = CAL_DONE;
+	st.calib.up_pitch = 55; st.calib.up_roll = 28;
+	st.calib.wmax = 236; st.calib.threshold = 23;
+	ui_draw(fb, &st);
+	save(dir, "calib_pronto");
+
+	/* tela normal ja calibrada, inclinada */
+	st.calib.active = false; st.calib.has = true; st.calib.save_result = 1;
+	st.tilt_on = true; st.whammy = 0;
+	ui_draw(fb, &st);
+	save(dir, "calibrado_inclinado");
 	return 0;
 }

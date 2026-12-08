@@ -11,7 +11,8 @@
  *   5  u8      jogador (0-3)
  *   6  u16     botoes (ver UB_* em ui.h)
  *   8  u8      whammy 0-255
- *   9  u8      flags (bit0 = guitarra conectada)
+ *   9  u8      flags (bit0 = guitarra conectada, bit1 = inclinada (Star Power),
+ *                     bit2 = calibrado: bit1 e o whammy ja vem calibrados)
  *  10  s16     pitch (graus)
  *  12  s16     roll  (graus)
  *  14  u32     sequencia
@@ -30,6 +31,7 @@
 #include <network.h>
 #include <wiiuse/wpad.h>
 #include <ogc/lwp_watchdog.h>
+#include <fat.h>
 #include "ui.h"
 
 #define IOS_O_NONBLOCK 0x04   /* "nao bloquear" no IOS (o O_NONBLOCK do newlib e outro valor) */
@@ -42,10 +44,24 @@
 
 typedef struct {
 	u16 buttons;
-	u8 whammy;
+	u8 whammy;       /* calibrado (o que vai para o PC) */
+	u8 whammy_raw;   /* bruto, para a calibragem */
 	u8 flags;
 	s16 pitch, roll;
 } pad_state;
+
+/* calibragem em uso */
+typedef struct {
+	bool has, axis_roll;
+	int threshold, sign;
+	int wmin, wmax;
+} calib_t;
+
+static calib_t cal = { false, false, 45, 1, 0, 255 };
+static ui_calib ucal;          /* estado da tela de calibragem */
+static int cal_chan = -1;
+static char calib_path[160] = "sd:/apps/wiiguitarlink/calib.txt";
+static bool sd_ok = false;
 
 static void *xfb[2];
 static GXRModeObj *rmode;
@@ -148,16 +164,118 @@ static void read_pad(int chan, pad_state *st)
 	float w = wd->exp.gh3.whammy_bar;
 	if (w < 0) w = 0;
 	if (w > 1) w = 1;
-	st->whammy = (u8)(w * 255.0f);
+	st->whammy_raw = (u8)(w * 255.0f);
 
-	/* analogico: angulo 0 = cima, 90 = direita, 180 = baixo, 270 = esquerda */
+	/* analogico em 8 direcoes (diagonais ligam dois bits):
+	 * angulo 0 = cima, 90 = direita, 180 = baixo, 270 = esquerda */
 	const struct joystick_t *js = &wd->exp.gh3.js;
 	if (js->mag > 0.5f) {
 		float a = js->ang;
-		if (a >= 315 || a < 45)       st->buttons |= 1 << UB_JOY_UP;
-		else if (a < 135)             st->buttons |= 1 << UB_JOY_RIGHT;
-		else if (a < 225)             st->buttons |= 1 << UB_JOY_DOWN;
-		else                          st->buttons |= 1 << UB_JOY_LEFT;
+		if (a >= 292.5f || a < 67.5f)    st->buttons |= 1 << UB_JOY_UP;
+		if (a >= 22.5f && a < 157.5f)    st->buttons |= 1 << UB_JOY_RIGHT;
+		if (a >= 112.5f && a < 247.5f)   st->buttons |= 1 << UB_JOY_DOWN;
+		if (a >= 202.5f && a < 337.5f)   st->buttons |= 1 << UB_JOY_LEFT;
+	}
+}
+
+/* aplica a calibragem: whammy 0-255 e bit de inclinacao */
+static void apply_calib(pad_state *st)
+{
+	if (!cal.has || !(st->flags & 1)) { st->whammy = st->whammy_raw; return; }
+	int range = cal.wmax - cal.wmin;
+	int w = range > 0 ? (st->whammy_raw - cal.wmin) * 255 / range : st->whammy_raw;
+	if (w < 8) w = 0;              /* zona morta: alavanca solta = 0 */
+	if (w > 255) w = 255;
+	st->whammy = (u8)w;
+	int v = cal.axis_roll ? st->roll : st->pitch;
+	if ((v - cal.threshold) * cal.sign >= 0) st->flags |= 2;
+	st->flags |= 4;
+}
+
+/* ------------------------------------------------------------ calibragem */
+static void calib_compute(void)
+{
+	int dp = ucal.up_pitch - ucal.rest_pitch, dr = ucal.up_roll - ucal.rest_roll;
+	ucal.axis_roll = abs(dr) > abs(dp);
+	int d = ucal.axis_roll ? dr : dp;
+	int rest = ucal.axis_roll ? ucal.rest_roll : ucal.rest_pitch;
+	ucal.threshold = rest + d / 2;
+	ucal.small_tilt = abs(d) < 15;
+	if (ucal.wmax < ucal.wmin) { int t = ucal.wmax; ucal.wmax = ucal.wmin; ucal.wmin = t; }
+}
+
+static void calib_apply_from_ui(void)
+{
+	int d = ucal.axis_roll ? ucal.up_roll - ucal.rest_roll : ucal.up_pitch - ucal.rest_pitch;
+	cal.has = true;
+	cal.axis_roll = ucal.axis_roll;
+	cal.threshold = ucal.threshold;
+	cal.sign = d >= 0 ? 1 : -1;
+	cal.wmin = ucal.wmin;
+	cal.wmax = ucal.wmax;
+	ucal.has = true;
+}
+
+static int calib_save(void)
+{
+	if (!sd_ok) return -1;
+	FILE *f = fopen(calib_path, "w");
+	if (!f) return -1;
+	fprintf(f, "axis=%s\nrest_pitch=%d\nrest_roll=%d\nup_pitch=%d\nup_roll=%d\nthreshold=%d\nwmin=%d\nwmax=%d\n",
+	        ucal.axis_roll ? "roll" : "pitch", ucal.rest_pitch, ucal.rest_roll,
+	        ucal.up_pitch, ucal.up_roll, ucal.threshold, ucal.wmin, ucal.wmax);
+	int ok = fclose(f) == 0;
+	return ok ? 1 : -1;
+}
+
+static void calib_load(void)
+{
+	if (!sd_ok) return;
+	FILE *f = fopen(calib_path, "r");
+	if (!f) return;
+	char line[64], axis[16] = "pitch";
+	int n = 0;
+	while (fgets(line, sizeof(line), f)) {
+		n += sscanf(line, "axis=%15s", axis);
+		n += sscanf(line, "rest_pitch=%d", &ucal.rest_pitch);
+		n += sscanf(line, "rest_roll=%d", &ucal.rest_roll);
+		n += sscanf(line, "up_pitch=%d", &ucal.up_pitch);
+		n += sscanf(line, "up_roll=%d", &ucal.up_roll);
+		n += sscanf(line, "threshold=%d", &ucal.threshold);
+		n += sscanf(line, "wmin=%d", &ucal.wmin);
+		n += sscanf(line, "wmax=%d", &ucal.wmax);
+	}
+	fclose(f);
+	if (n < 8) return;
+	ucal.axis_roll = strcmp(axis, "roll") == 0;
+	calib_apply_from_ui();
+	ucal.save_result = 1;
+}
+
+/* trata os botoes na tela de calibragem (canal que abriu) */
+static void calib_input(int c, const pad_state *st)
+{
+	u32 down = WPAD_ButtonsDown(c);
+	bool ok = down & (WPAD_GUITAR_HERO_3_BUTTON_GREEN | WPAD_BUTTON_A);
+	bool back = down & (WPAD_GUITAR_HERO_3_BUTTON_RED | WPAD_BUTTON_B);
+	ucal.whammy_raw = st->whammy_raw;
+
+	if (back) {
+		if (ucal.step == 0) ucal.active = false;
+		else ucal.step--;
+		return;
+	}
+	if (!ok) return;
+	switch (ucal.step) {
+	case CAL_REST: ucal.rest_pitch = st->pitch; ucal.rest_roll = st->roll; ucal.step++; break;
+	case CAL_UP:   ucal.up_pitch = st->pitch;   ucal.up_roll = st->roll;   ucal.step++; break;
+	case CAL_WMIN: ucal.wmin = st->whammy_raw; ucal.step++; break;
+	case CAL_WMAX: ucal.wmax = st->whammy_raw; calib_compute(); ucal.step++; break;
+	case CAL_DONE:
+		calib_apply_from_ui();
+		ucal.save_result = calib_save();
+		ucal.active = false;
+		break;
 	}
 }
 
@@ -197,6 +315,7 @@ static void *input_thread(void *arg)
 	u64 last_send[4] = { 0 };
 	memset(last_sent, 0xFF, sizeof(last_sent));
 	memset(st, 0, sizeof(st));
+	bool combo_prev[4] = { false };
 
 	while (running) {
 		/* 1) PC mandou "WGHI"? (socket nao-bloqueante) */
@@ -233,13 +352,30 @@ static void *input_thread(void *arg)
 			if (ask_battery) WPAD_PadStatus(c);
 
 			read_pad(c, &st[c]);
-			bool changed = memcmp(&st[c], &last_sent[c], sizeof(pad_state)) != 0;
+			apply_calib(&st[c]);
+
+			/* 1 + 2 juntos: abre/fecha a calibragem */
+			u32 held = WPAD_ButtonsHeld(c);
+			bool combo = (held & (WPAD_BUTTON_1 | WPAD_BUTTON_2)) == (WPAD_BUTTON_1 | WPAD_BUTTON_2);
+			if (combo && !combo_prev[c]) {
+				if (ucal.active) ucal.active = false;
+				else { ucal.active = true; ucal.step = CAL_REST; cal_chan = c; }
+			} else if (ucal.active && c == cal_chan) {
+				calib_input(c, &st[c]);
+			}
+			combo_prev[c] = combo;
+
+			/* durante a calibragem esse jogador manda estado neutro (nao dispara nada no jogo) */
+			pad_state out = st[c];
+			if (ucal.active && c == cal_chan) { out.buttons = 0; out.whammy = 0; out.flags &= 1; }
+
+			bool changed = memcmp(&out, &last_sent[c], sizeof(pad_state)) != 0;
 			if (pc_ok && (changed || t - last_send[c] >= HEARTBEAT_MS)) {
 				u8 pkt[18];
-				int len = build_packet(pkt, c, &st[c], seq++);
+				int len = build_packet(pkt, c, &out, seq++);
 				send_ret = net_sendto(sock, pkt, len, 0, (struct sockaddr *)&pc, 8);
 				if (send_ret > 0) packets++;
-				last_sent[c] = st[c];
+				last_sent[c] = out;
 				last_send[c] = t;
 			}
 		}
@@ -265,7 +401,14 @@ static void *input_thread(void *arg)
 		shared.whammy = present[sel] ? st[sel].whammy : 0;
 		shared.pitch = present[sel] ? st[sel].pitch : 0;
 		shared.roll = present[sel] ? st[sel].roll : 0;
-		latched |= shared.buttons;
+		shared.tilt_on = present[sel] && (st[sel].flags & 2);
+		shared.calib = ucal;
+		if (ucal.active && cal_chan >= 0) {   /* mostra os valores de quem esta calibrando */
+			shared.pitch = st[cal_chan].pitch;
+			shared.roll = st[cal_chan].roll;
+		}
+		if (!ucal.active) latched |= shared.buttons;
+		else shared.buttons = 0;
 		LWP_MutexUnlock(lock);
 
 		usleep(1000);
@@ -294,6 +437,16 @@ int main(int argc, char **argv)
 	SYS_SetResetCallback(on_reset);
 	SYS_SetPowerCallback(on_power);
 	WPAD_SetPowerButtonCallback(on_wpad_power);
+
+	/* SD: calibragem fica ao lado do boot.dol */
+	sd_ok = fatInitDefault();
+	if (argc > 0 && argv[0] && strncmp(argv[0], "sd:/", 4) == 0) {
+		strncpy(calib_path, argv[0], sizeof(calib_path) - 16);
+		char *slash = strrchr(calib_path, '/');
+		if (slash) strcpy(slash + 1, "calib.txt");
+	}
+	memset(&ucal, 0, sizeof(ucal));
+	calib_load();
 
 	printf("\x1b[2J\x1b[2;0H  WiiGuitar Link\n\n  Conectando na rede...\n");
 
