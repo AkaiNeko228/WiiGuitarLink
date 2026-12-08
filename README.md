@@ -8,6 +8,11 @@ Guitarra -> Wiimote -> Wii (homebrew) --Wi-Fi/UDP--> PC -> teclas ou guitarra de
 
 Baixe o zip pronto na aba **[Releases](../../releases)**.
 
+![Interface no Wii](docs/interface.png)
+
+Na TV: status da conexão com o PC, os 4 Wiimotes com bateria, os trastes acendendo, as notas que você toca subindo
+pela pista (com cauda nas notas longas), palheta, whammy e inclinação.
+
 ## Conteúdo
 
 | Pasta | O que é |
@@ -82,6 +87,8 @@ pitch (s16), roll (s16), sequência (u32). Enviados quando algo muda e a cada 50
 ## Compilar
 
 - **Wii**: devkitPro com devkitPPC/libogc. Na pasta `wii`: `make` (gera `boot.dol`).
+  A interface (`wii/source/ui.c`) não depende do libogc; `wii/tools/preview.c` compila o mesmo código no PC (MSVC,
+  `build_preview.bat`) e salva quadros da tela como imagem, para ajustar o visual sem o Wii.
 - **Mapper**: .NET 8 SDK. Na pasta `fim`: `dotnet build -c Release -p:Platform=x64`. Copie `GipSyntheticEx.dll` e
   `PlasticBandToGip.dll` da [release Beta 4 do FestivalInstrumentMapper](https://github.com/InvoxiPlayGames/FestivalInstrumentMapper/releases).
 

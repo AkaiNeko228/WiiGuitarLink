@@ -1,0 +1,79 @@
+/* Previa da interface no PC: simula alguns segundos tocando e salva quadros PPM.
+ * Compilar (MSVC):  cl /O2 /I..\source preview.c ..\source\ui.c ..\source\font8x16.c
+ * Uso: preview.exe pasta_de_saida
+ */
+#include <stdio.h>
+#include <string.h>
+#include "ui.h"
+
+static uint32_t fb[UI_W * UI_H_PX];
+
+static void save(const char *dir, const char *name)
+{
+	char path[512];
+	snprintf(path, sizeof(path), "%s/%s.ppm", dir, name);
+	FILE *f = fopen(path, "wb");
+	fprintf(f, "P6\n%d %d\n255\n", UI_W, UI_H_PX);
+	for (int i = 0; i < UI_W * UI_H_PX; i++) {
+		unsigned char p[3] = { (unsigned char)(fb[i] >> 16), (unsigned char)(fb[i] >> 8), (unsigned char)fb[i] };
+		fwrite(p, 1, 3, f);
+	}
+	fclose(f);
+	printf("salvo %s\n", path);
+}
+
+#define G (1 << UB_GREEN)
+#define R (1 << UB_RED)
+#define Y (1 << UB_YELLOW)
+#define B (1 << UB_BLUE)
+#define O (1 << UB_ORANGE)
+#define SD (1 << UB_STRUM_DOWN)
+#define SU (1 << UB_STRUM_UP)
+
+int main(int argc, char **argv)
+{
+	const char *dir = argc > 1 ? argv[1] : ".";
+	ui_state st;
+	memset(&st, 0, sizeof(st));
+	strcpy(st.wii_ip, "192.168.0.50");
+	strcpy(st.pc_ip, "192.168.0.10");
+	st.pc_ok = true;
+	st.send_ret = 18;
+	st.players[0] = (ui_player){ true, true, 72 };
+	st.players[1] = (ui_player){ true, false, 18 };
+	st.sel = 0;
+
+	/* roteiro: (inicio ms, botoes) */
+	struct { int t; uint16_t b; } script[] = {
+		{ 0, 0 }, { 100, G }, { 150, G | SD }, { 220, G }, { 400, 0 },
+		{ 450, R }, { 480, R | SD }, { 540, R }, { 600, 0 },
+		{ 650, G | Y }, { 680, G | Y | SU }, { 740, G | Y }, { 1100, 0 },
+		{ 1150, B }, { 1180, B | SD }, { 1240, 0 },
+		{ 1300, O }, { 1320, O | SU }, { 1380, O }, { 1700, O },
+		{ 1750, R | B }, { 1770, R | B | SD }, { 1830, R | B },
+		{ 9999, 0 }
+	};
+
+	int k = 0;
+	for (int t = 0; t <= 1900; t += 10) {
+		while (script[k + 1].t <= t) k++;
+		st.now_ms = 10000 + t;
+		st.buttons = script[k].b;
+		st.whammy = t > 1500 ? 180 : 40;
+		st.pitch = t > 1500 ? 58 : -10;
+		st.packets = t * 3;
+		ui_feed(&st);
+		if (t == 1840) { ui_draw(fb, &st); save(dir, "tocando"); }
+	}
+
+	/* aguardando PC, sem guitarra */
+	memset(&st, 0, sizeof(st));
+	strcpy(st.wii_ip, "192.168.0.50");
+	st.players[0] = (ui_player){ true, false, 95 };
+	st.send_ret = 0;
+	st.now_ms = 50000;
+	ui_feed(&st);
+	ui_draw(fb, &st);
+	save(dir, "aguardando");
+	return 0;
+}
