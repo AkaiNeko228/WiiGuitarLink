@@ -1,0 +1,18 @@
+# compilados / gerados
+wii/build/
+wii/*.elf
+wii/*.dol
+fim/bin/
+fim/obj/
+FestivalWii/
+SD/
+release/
+*.zip
+__pycache__/
+
+# baixados (nao redistribuir)
+fim_release/
+GameInput-*/
+
+# configuracao local
+wii_network.json

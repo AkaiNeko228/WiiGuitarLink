@@ -1,0 +1,59 @@
+{
+  "wii_ip": "",
+
+  "profiles": {
+    "clonehero": {
+      "mode": "direct",
+      "keys": {
+        "green": "a",
+        "red": "s",
+        "yellow": "j",
+        "blue": "k",
+        "orange": "l",
+        "strum_up": "up",
+        "strum_down": "down",
+        "plus": "enter",
+        "minus": "space",
+        "tilt": "space",
+        "whammy": "w",
+        "joy_up": "",
+        "joy_down": "",
+        "joy_left": "",
+        "joy_right": "",
+        "wm_a": "",
+        "wm_b": "",
+        "wm_1": "escape"
+      }
+    },
+
+    "fortnite": {
+      "mode": "strum",
+      "keys": {
+        "green": "d",
+        "red": "f",
+        "yellow": "j",
+        "blue": "k",
+        "orange": "l",
+        "strum_up": "",
+        "strum_down": "",
+        "plus": "escape",
+        "minus": "space",
+        "tilt": "space",
+        "whammy": "",
+        "joy_up": "up",
+        "joy_down": "down",
+        "joy_left": "left",
+        "joy_right": "right",
+        "wm_a": "enter",
+        "wm_b": "",
+        "wm_1": ""
+      }
+    }
+  },
+
+  "tilt_axis": "pitch",
+  "tilt_threshold": 45,
+  "whammy_threshold": 60,
+  "strum_grace_ms": 40,
+  "player": 1
+}
