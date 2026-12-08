@@ -311,7 +311,7 @@ static void draw_header(const ui_state *st)
 {
 	char buf[48];
 	text(32, 24, "WIIGUITAR LINK", 2, C_TEXT);
-	text(34, 60, "guitarra do Wii -> PC", 1, C_DIM);
+	text(34, 60, "guitarra do Wii -> PC   v" APP_VERSION, 1, C_DIM);
 
 	uint32_t pc = st->pc_ok ? (st->send_ret > 0 ? C_OK : C_BAD) : C_WAIT;
 	const char *ps = st->pc_ok ? (st->send_ret > 0 ? "PC CONECTADO" : "ERRO NO ENVIO") : "AGUARDANDO PC";
@@ -432,6 +432,51 @@ static void draw_calib(const ui_state *st)
 }
 
 /* --------------------------------------------------------------- tudo */
+/* --------------------------------------------------------- atualizacao */
+static void draw_update(const ui_state *st)
+{
+	const ui_update *u = &st->update;
+	char buf[64];
+	/* escurece o fundo */
+	for (int i = 0; i < UI_W * UI_H_PX; i++) FB[i] = mix(FB[i], 0x000000, 170);
+
+	int x = 100, y = 130, w = 440, h = 220;
+	uint32_t edge = u->state == UPD_ERROR ? C_BAD : (u->state == UPD_DONE ? C_OK : C_ACCENT);
+	rrect_border(x, y, w, h, 16, 2, edge, C_PANEL);
+	text_c(320, y + 24, "ATUALIZACAO", 2, C_TEXT);
+
+	snprintf(buf, sizeof(buf), "versao atual: %s", APP_VERSION);
+	text_c(320, y + 70, buf, 1, C_DIM);
+	snprintf(buf, sizeof(buf), "nova versao: %s  (%lu KB)", u->version, (unsigned long)(u->size + 1023) / 1024);
+	text_c(320, y + 90, buf, 1, C_TEXT);
+
+	switch (u->state) {
+	case UPD_OFFER:
+		text_c(320, y + 130, "O PC quer instalar essa versao no SD.", 1, C_DIM);
+		rrect(x + 60, y + 160, 150, 34, 17, mix(C_OK, C_PANEL, 140));
+		text_c(x + 135, y + 169, "A / verde: sim", 1, C_TEXT);
+		rrect(x + w - 210, y + 160, 150, 34, 17, mix(C_BAD, C_PANEL, 140));
+		text_c(x + w - 135, y + 169, "B / vermelho: nao", 1, C_TEXT);
+		break;
+	case UPD_DOWNLOADING:
+		text_c(320, y + 130, "Recebendo... nao desligue o Wii", 1, C_WAIT);
+		rrect(x + 40, y + 160, w - 80, 20, 10, C_PANEL_HI);
+		if (u->progress > 0)
+			rrect(x + 40, y + 160, (w - 80) * u->progress / 100, 20, 10, C_ACCENT);
+		snprintf(buf, sizeof(buf), "%d%%", u->progress);
+		text_c(320, y + 188, buf, 1, C_DIM);
+		break;
+	case UPD_DONE:
+		text_c(320, y + 130, "Instalado! A versao anterior ficou em boot.bak.", 1, C_OK);
+		text_c(320, y + 160, u->msg[0] ? u->msg : "Voltando ao Homebrew Channel...", 1, C_DIM);
+		break;
+	case UPD_ERROR:
+		text_c(320, y + 130, u->msg, 1, C_BAD);
+		text_c(320, y + 160, "Nada foi alterado no SD. Aperte B para fechar.", 1, C_DIM);
+		break;
+	}
+}
+
 void ui_draw(uint32_t *fb, const ui_state *st)
 {
 	FB = fb;
@@ -456,4 +501,5 @@ void ui_draw(uint32_t *fb, const ui_state *st)
 		draw_pills(st);
 	}
 	draw_footer(st);
+	if (st->update.state != UPD_NONE) draw_update(st);
 }

@@ -24,6 +24,10 @@
  * (logic.c); cada mudanca e enviada 3 vezes (mesma sequencia) e o estado e
  * reenviado a cada 25 ms.
  *
+ * Atualizacao pela rede: o PC oferece um boot.dol novo ("WGUO", ver logic.h); se
+ * o jogador aceitar, o Wii baixa por TCP (porta 4244), confere CRC e cabecalho,
+ * grava boot.new, confere de novo, guarda o atual em boot.bak e troca.
+ *
  * Estrutura: uma thread le os controles e cuida da rede a cada 1 ms;
  * a thread principal so desenha a interface (ui.c) a 60 quadros/s.
  */
@@ -267,6 +271,164 @@ static int battery_pct(int chan)
 	return pct > 100 ? 100 : pct;
 }
 
+/* ------------------------------------------------- atualizacao pela rede */
+static ui_update upd;                 /* protegido por lock */
+static upd_offer offer;
+static struct in_addr offer_from;
+static bool declined = false;
+static u32 declined_crc = 0;
+static volatile u64 upd_done_at = 0;
+static lwp_t upd_th;
+static bool upd_started = false;
+
+static int upd_state(void)
+{
+	LWP_MutexLock(lock);
+	int st = upd.state;
+	LWP_MutexUnlock(lock);
+	return st;
+}
+
+static void upd_set(int state, int progress, const char *msg)
+{
+	LWP_MutexLock(lock);
+	upd.state = state;
+	upd.progress = progress;
+	if (msg) {
+		strncpy(upd.msg, msg, sizeof(upd.msg) - 1);
+		upd.msg[sizeof(upd.msg) - 1] = 0;
+	}
+	LWP_MutexUnlock(lock);
+}
+
+/* avisa o PC (porta 4243) do resultado */
+static void upd_notify(const char *what, const char *msg)
+{
+	u8 b[52];
+	int n = 4;
+	memcpy(b, what, 4);
+	if (msg) {
+		int l = strlen(msg);
+		if (l > 47) l = 47;
+		memcpy(b + 4, msg, l);
+		n += l;
+	}
+	struct sockaddr_in a;
+	memset(&a, 0, sizeof(a));
+	a.sin_len = 8;
+	a.sin_family = AF_INET;
+	a.sin_port = htons(PC_PORT);
+	a.sin_addr = offer_from;
+	net_sendto(sock, b, n, 0, (struct sockaddr *)&a, 8);
+}
+
+/* caminho de um arquivo na pasta do app (a mesma do calib.txt) */
+static void app_file(char *out, int len, const char *name)
+{
+	strncpy(out, calib_path, len - 1);
+	out[len - 1] = 0;
+	char *slash = strrchr(out, '/');
+	if (slash && (int)(slash - out) + 1 + (int)strlen(name) < len) strcpy(slash + 1, name);
+}
+
+static void *upd_fail(const char *msg, u8 *buf, s32 s)
+{
+	if (s >= 0) net_close(s);
+	free(buf);
+	upd_set(UPD_ERROR, 0, msg);
+	upd_notify("WGUE", msg);
+	return NULL;
+}
+
+static bool file_crc_ok(const char *path, u32 size, u32 crc)
+{
+	FILE *f = fopen(path, "rb");
+	if (!f) return false;
+	static u8 chunk[16384];
+	u32 c = 0, total = 0;
+	size_t n;
+	while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) {
+		c = crc32_calc(c, chunk, n);
+		total += n;
+	}
+	fclose(f);
+	return total == size && c == crc;
+}
+
+static void *update_thread(void *arg)
+{
+	u32 size = offer.size;
+	if (!sd_ok) return upd_fail("Cartao SD nao encontrado", NULL, -1);
+	u8 *buf = malloc(size);
+	if (!buf) return upd_fail("Sem memoria para a atualizacao", NULL, -1);
+
+	s32 s = net_socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
+	if (s < 0) return upd_fail("Erro ao abrir a conexao", buf, -1);
+	struct sockaddr_in a;
+	memset(&a, 0, sizeof(a));
+	a.sin_len = 8;
+	a.sin_family = AF_INET;
+	a.sin_port = htons(UPD_PORT);
+	a.sin_addr = offer_from;
+	if (net_connect(s, (struct sockaddr *)&a, 8) < 0)
+		return upd_fail("Nao conectou no PC (porta 4244)", buf, s);
+	if (net_send(s, "WGUG", 4, 0) != 4)
+		return upd_fail("Erro ao pedir o arquivo", buf, s);
+
+	s32 fl = net_fcntl(s, F_GETFL, 0);
+	net_fcntl(s, F_SETFL, (fl < 0 ? 0 : fl) | IOS_O_NONBLOCK);
+	u32 got = 0;
+	u64 last = now_ms();
+	while (got < size && running) {
+		u32 want = size - got > 16384 ? 16384 : size - got;
+		s32 n = net_recv(s, buf + got, want, 0);
+		if (n > 0) {
+			got += n;
+			last = now_ms();
+			upd_set(UPD_DOWNLOADING, (int)((u64)got * 100 / size), NULL);
+		} else if (n == 0) {
+			break;                                  /* PC fechou */
+		} else {
+			if (now_ms() - last > 10000) break;     /* 10 s sem dados */
+			usleep(2000);
+		}
+	}
+	net_close(s);
+	if (got != size) return upd_fail("A conexao caiu no meio", buf, -1);
+	if (crc32_calc(0, buf, size) != offer.crc) return upd_fail("Arquivo corrompido (CRC nao bate)", buf, -1);
+	if (!dol_looks_valid(buf, size)) return upd_fail("Isso nao parece um boot.dol", buf, -1);
+
+	char p_new[176], p_dol[176], p_bak[176];
+	app_file(p_new, sizeof(p_new), "boot.new");
+	app_file(p_dol, sizeof(p_dol), "boot.dol");
+	app_file(p_bak, sizeof(p_bak), "boot.bak");
+
+	FILE *f = fopen(p_new, "wb");
+	if (!f) return upd_fail("Nao consegui gravar no SD", buf, -1);
+	size_t w = fwrite(buf, 1, size, f);
+	int cerr = fclose(f);
+	free(buf);
+	if (w != size || cerr != 0) {
+		remove(p_new);
+		return upd_fail("Erro ao gravar no SD (cartao cheio?)", NULL, -1);
+	}
+	if (!file_crc_ok(p_new, size, offer.crc)) {
+		remove(p_new);
+		return upd_fail("O SD gravou errado (cartao com defeito?)", NULL, -1);
+	}
+	remove(p_bak);
+	bool had_old = rename(p_dol, p_bak) == 0;
+	if (rename(p_new, p_dol) != 0) {
+		if (had_old) rename(p_bak, p_dol);
+		remove(p_new);
+		return upd_fail("Erro ao trocar o boot.dol", NULL, -1);
+	}
+	upd_notify("WGUK", NULL);
+	upd_set(UPD_DONE, 100, "");
+	upd_done_at = now_ms();
+	return NULL;
+}
+
 /* ------------------------------------------------- thread: entrada + rede */
 static void *input_thread(void *arg)
 {
@@ -300,7 +462,9 @@ static void *input_thread(void *arg)
 			socklen_t fl = sizeof(from);
 			s32 n = net_recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *)&from, &fl);
 			if (n <= 0) break;
-			if (n >= 4 && memcmp(buf, "WGHI", 4) == 0) {
+			upd_offer o;
+			bool is_offer = parse_offer(buf, n, &o);
+			if ((n >= 4 && memcmp(buf, "WGHI", 4) == 0) || is_offer) {
 				memset(&pc, 0, sizeof(pc));
 				pc.sin_len = 8;   /* o IOS so aceita enderecos de 8 bytes */
 				pc.sin_family = AF_INET;
@@ -309,6 +473,16 @@ static void *input_thread(void *arg)
 				pc_ok = true;
 				last_hello = now_ms();
 				strncpy(pc_ip, inet_ntoa(from.sin_addr), sizeof(pc_ip) - 1);
+			}
+			if (is_offer && upd_state() == UPD_NONE && !(declined && declined_crc == o.crc)) {
+				offer = o;
+				offer_from = from.sin_addr;
+				LWP_MutexLock(lock);
+				memset(&upd, 0, sizeof(upd));
+				upd.state = UPD_OFFER;
+				strcpy(upd.version, o.version);
+				upd.size = o.size;
+				LWP_MutexUnlock(lock);
 			}
 		}
 		u64 t = now_ms();
@@ -327,6 +501,33 @@ static void *input_thread(void *arg)
 
 		/* 2) controles + envio */
 		WPAD_ScanPads();
+
+		/* tela de atualizacao: A/verde aceita, B/vermelho recusa ou fecha o erro */
+		int ust = upd_state();
+		if (ust == UPD_OFFER || ust == UPD_ERROR) {
+			u32 down_all = 0;
+			for (int c = 0; c < 4; c++) if (present[c]) down_all |= WPAD_ButtonsDown(c);
+			bool yes = down_all & (WPAD_BUTTON_A | WPAD_GUITAR_HERO_3_BUTTON_GREEN);
+			bool no = down_all & (WPAD_BUTTON_B | WPAD_GUITAR_HERO_3_BUTTON_RED);
+			if (ust == UPD_OFFER && yes && !upd_started) {
+				upd_set(UPD_DOWNLOADING, 0, NULL);
+				upd_started = true;
+				LWP_CreateThread(&upd_th, update_thread, NULL, NULL, 16 * 1024, 60);
+			} else if (no) {
+				if (ust == UPD_OFFER) {
+					declined = true;
+					declined_crc = offer.crc;
+					upd_notify("WGUN", NULL);
+				}
+				if (upd_started) {            /* thread do erro ja terminou: libera para tentar de novo */
+					LWP_JoinThread(upd_th, NULL);
+					upd_started = false;
+				}
+				upd_set(UPD_NONE, 0, NULL);
+			}
+		}
+		if (ust == UPD_DONE && t - upd_done_at > 3000) running = false;   /* volta ao Homebrew Channel */
+		bool upd_busy = ust != UPD_NONE;
 		bool ask_battery = t - last_battery >= BATTERY_MS;
 		if (ask_battery) last_battery = t;
 
@@ -345,14 +546,14 @@ static void *input_thread(void *arg)
 			read_pad(c, &st[c]);
 			u8 count_before = filt[c].strum_count;
 			filter_apply(&filt[c], &st[c], (u32)t);
-			if (ucal.active && c == cal_chan)
-				filt[c].strum_count = count_before;   /* palhetadas na calibragem nao vao para o jogo */
+			if ((ucal.active && c == cal_chan) || upd_busy)
+				filt[c].strum_count = count_before;   /* palhetadas na calibragem/atualizacao nao vao para o jogo */
 			apply_calib(&cal, &st[c]);
 
 			/* 1 + 2 juntos: abre/fecha a calibragem */
 			u32 held = WPAD_ButtonsHeld(c);
 			bool combo = (held & (WPAD_BUTTON_1 | WPAD_BUTTON_2)) == (WPAD_BUTTON_1 | WPAD_BUTTON_2);
-			if (combo && !combo_prev[c]) {
+			if (combo && !combo_prev[c] && !upd_busy) {
 				if (ucal.active) ucal.active = false;
 				else { ucal.active = true; ucal.step = CAL_REST; cal_chan = c; }
 			} else if (ucal.active && c == cal_chan) {
@@ -362,7 +563,7 @@ static void *input_thread(void *arg)
 
 			/* durante a calibragem esse jogador manda estado neutro (nao dispara nada no jogo) */
 			pad_state out = st[c];
-			if (ucal.active && c == cal_chan) { out.buttons = 0; out.whammy = 0; out.flags &= 1; }
+			if ((ucal.active && c == cal_chan) || upd_busy) { out.buttons = 0; out.whammy = 0; out.flags &= 1; }
 
 			bool changed = memcmp(&out, &last_sent[c], sizeof(pad_state)) != 0
 			            || filt[c].strum_count != sent_count[c];
@@ -410,6 +611,7 @@ static void *input_thread(void *arg)
 		shared.roll = present[sel] ? st[sel].roll : 0;
 		shared.tilt_on = present[sel] && (st[sel].flags & 2);
 		shared.calib = ucal;
+		shared.update = upd;
 		if (ucal.active && cal_chan >= 0) {   /* mostra os valores de quem esta calibrando */
 			shared.pitch = st[cal_chan].pitch;
 			shared.roll = st[cal_chan].roll;
@@ -506,6 +708,7 @@ int main(int argc, char **argv)
 	}
 
 	LWP_JoinThread(th, NULL);
+	if (upd_started) LWP_JoinThread(upd_th, NULL);
 	net_close(sock);
 	return 0;
 }

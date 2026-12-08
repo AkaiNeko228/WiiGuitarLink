@@ -126,3 +126,49 @@ int build_packet(uint8_t *p, int player, const pad_state *st, const pad_filter *
 	p[19] = f->strum_info;
 	return PACKET_SIZE;
 }
+
+/* ---------------------------------------------- atualizacao pela rede */
+uint32_t crc32_calc(uint32_t crc, const uint8_t *p, uint32_t n)
+{
+	crc = ~crc;
+	while (n--) {
+		crc ^= *p++;
+		for (int k = 0; k < 8; k++)
+			crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1)));
+	}
+	return ~crc;
+}
+
+static uint32_t be32(const uint8_t *p)
+{
+	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+bool parse_offer(const uint8_t *p, int n, upd_offer *o)
+{
+	if (n != UPD_OFFER_SIZE || memcmp(p, "WGUO", 4) != 0) return false;
+	memcpy(o->version, p + 4, 15);
+	o->version[15] = 0;
+	for (int i = 0; o->version[i]; i++)       /* so caracteres que a fonte desenha */
+		if (o->version[i] < 32 || o->version[i] > 126) o->version[i] = '?';
+	o->size = be32(p + 20);
+	o->crc = be32(p + 24);
+	return o->size >= 0x100 && o->size <= UPD_MAX_SIZE;
+}
+
+/* cabecalho DOL: 7 secoes de texto + 11 de dados (offset, endereco, tamanho), BSS e entrada */
+bool dol_looks_valid(const uint8_t *p, uint32_t n)
+{
+	if (n < 0x100) return false;
+	uint32_t entry = be32(p + 0xE0);
+	if (entry < 0x80000000u || entry >= 0x81800000u) return false;
+	bool has_text = false;
+	for (int i = 0; i < 18; i++) {
+		uint32_t off = be32(p + i * 4), addr = be32(p + 0x48 + i * 4), size = be32(p + 0x90 + i * 4);
+		if (!size) continue;
+		if (off < 0x100 || off > n || size > n - off) return false;
+		if (addr < 0x80000000u || addr >= 0x81800000u) return false;
+		if (i < 7) has_text = true;
+	}
+	return has_text;
+}

@@ -10,6 +10,7 @@ Uso:
     python wiiguitar_receiver.py 192.168.0.50 -p fortnite
     python wiiguitar_receiver.py 192.168.0.50 --monitor        (so mostra, nao aperta teclas)
     python wiiguitar_receiver.py 192.168.0.50 --stats          (mostra perdas de pacote a cada 5 s)
+    python wiiguitar_receiver.py 192.168.0.50 --update         (instala o boot.dol novo no Wii pela rede)
 
 Sem dependencias: so Python 3 do Windows.
 """
@@ -21,6 +22,7 @@ import socket
 import struct
 import sys
 import time
+import zlib
 
 WII_PORT = 4242
 PC_PORT = 4243
@@ -28,6 +30,7 @@ HELLO_INTERVAL = 1.0      # s entre "WGHI" para o Wii
 RELEASE_TIMEOUT = 0.5     # s sem pacotes -> solta todas as teclas
 MAX_RECOVER = 4           # palhetadas perdidas recuperadas de uma vez (mais que isso = ressincroniza)
 STATS_INTERVAL = 5.0
+UPD_PORT = 4244           # TCP: o Wii conecta aqui para baixar a atualizacao
 
 BUTTON_BITS = [
     "green", "red", "yellow", "blue", "orange",
@@ -465,6 +468,132 @@ class Link:
 
 
 # ----------------------------------------------------------------------------
+# Atualizacao do app do Wii pela rede
+#   PC -> Wii (UDP 4242): "WGUO" + versao char[16] + tamanho u32 + crc32 u32
+#   Wii -> PC (TCP 4244): "WGUG", e recebe o arquivo
+#   Wii -> PC (UDP 4243): "WGUK" instalado, "WGUN" recusado, "WGUE" + mensagem
+# ----------------------------------------------------------------------------
+def make_offer(version, data):
+    v = version.encode("ascii", "replace")[:15].ljust(16, b"\0")
+    return b"WGUO" + v + struct.pack(">II", len(data), zlib.crc32(data))
+
+
+def dol_looks_valid(data):
+    """Mesma conferencia do Wii: cabecalho DOL com enderecos de memoria do Wii."""
+    if len(data) < 0x100:
+        return False
+
+    def be32(o):
+        return struct.unpack_from(">I", data, o)[0]
+
+    def in_ram(a):
+        return 0x80000000 <= a < 0x81800000
+
+    if not in_ram(be32(0xE0)):
+        return False
+    has_text = False
+    for i in range(18):
+        off, addr, size = be32(i * 4), be32(0x48 + i * 4), be32(0x90 + i * 4)
+        if not size:
+            continue
+        if off < 0x100 or off > len(data) or size > len(data) - off or not in_ram(addr):
+            return False
+        has_text = has_text or i < 7
+    return has_text
+
+
+def default_dol(here):
+    for rel in (("..", "SD", "apps", "wiiguitarlink", "boot.dol"), ("..", "wii", "boot.dol")):
+        path = os.path.normpath(os.path.join(here, *rel))
+        if os.path.exists(path):
+            return path
+    return os.path.normpath(os.path.join(here, "..", "SD", "apps", "wiiguitarlink", "boot.dol"))
+
+
+def dol_version(path):
+    """Versao do meta.xml ao lado do boot.dol (ou '?')."""
+    import re
+    try:
+        with open(os.path.join(os.path.dirname(path), "meta.xml"), encoding="utf-8") as f:
+            m = re.search(r"<version>\s*([^<]+?)\s*</version>", f.read())
+            return m.group(1) if m else "?"
+    except OSError:
+        return "?"
+
+
+def run_update(sock, wii, data, version, tcp_port=UPD_PORT, timeout=180.0, log=print):
+    """Oferece o boot.dol ao Wii e serve o arquivo quando ele aceitar.
+    Retorna 0 instalado, 1 erro no Wii, 2 recusado na TV, 3 tempo esgotado."""
+    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        tcp.bind(("0.0.0.0", tcp_port))
+    except OSError:
+        log(f"A porta {tcp_port} (TCP) ja esta em uso.")
+        return 1
+    tcp.listen(1)
+    tcp.settimeout(0.05)
+    offer = make_offer(version, data)
+    log(f"Oferecendo a versao {version} ({len(data) // 1024} KB) ao Wii. "
+        "Abra o WiiGuitar Link e aperte A (ou verde) na TV para instalar.")
+    start = time.monotonic()
+    last = -1e9
+    sent = False
+    try:
+        while time.monotonic() - start < timeout:
+            now = time.monotonic()
+            if now - last >= 1.0:
+                try:
+                    sock.sendto(b"WGHI", wii)
+                    sock.sendto(offer, wii)
+                except OSError as e:
+                    log(f"Erro ao enviar para o Wii: {e}")
+                last = now
+            try:
+                conn, addr = tcp.accept()
+            except (socket.timeout, BlockingIOError):
+                conn = None
+            if conn:
+                with conn:
+                    conn.settimeout(15)
+                    try:
+                        hdr = b""
+                        while len(hdr) < 4:
+                            chunk = conn.recv(4 - len(hdr))
+                            if not chunk:
+                                break
+                            hdr += chunk
+                        if hdr == b"WGUG":
+                            log(f"O Wii aceitou. Enviando {len(data)} bytes...")
+                            conn.sendall(data)
+                            sent = True
+                            log("Enviado. O Wii esta conferindo e gravando no SD...")
+                    except OSError as e:
+                        log(f"A conexao com o Wii caiu: {e}")
+            try:
+                msg, addr = sock.recvfrom(64)
+            except (socket.timeout, BlockingIOError, ConnectionResetError):
+                continue
+            if wii[0] == "255.255.255.255" and msg[:4] in (b"WGTR", b"WGUK", b"WGUN", b"WGUE"):
+                wii = (addr[0], wii[1])
+                log(f"Wii encontrado em {addr[0]}")
+            if msg[:4] == b"WGUK":
+                log("Atualizado! O Wii volta ao Homebrew Channel; abra o WiiGuitar Link de novo.")
+                return 0
+            if msg[:4] == b"WGUN":
+                log("Atualizacao recusada na TV.")
+                return 2
+            if msg[:4] == b"WGUE":
+                log("O Wii nao instalou: " + msg[4:].decode("ascii", "replace") +
+                    ". A versao antiga continua no SD.")
+                return 1
+        log("Tempo esgotado: " + ("o Wii nao confirmou a gravacao." if sent else
+                                  "ninguem aceitou na TV (o app do Wii esta aberto? e a versao 1.1.1 ou mais nova?)"))
+        return 3
+    finally:
+        tcp.close()
+
+
+# ----------------------------------------------------------------------------
 def load_config(path):
     with open(path, encoding="utf-8") as f:
         cfg = json.load(f)
@@ -515,6 +644,9 @@ def main(argv=None):
     ap.add_argument("--stats", action="store_true", help="mostra perdas de pacote a cada 5 s")
     ap.add_argument("--port", type=int, default=PC_PORT, help=argparse.SUPPRESS)
     ap.add_argument("--wii-port", type=int, default=WII_PORT, help=argparse.SUPPRESS)
+    ap.add_argument("--update", nargs="?", const="", metavar="BOOT.DOL",
+                    help="instala o app do Wii pela rede (padrao: SD/apps/wiiguitarlink/boot.dol)")
+    ap.add_argument("--upd-port", type=int, default=UPD_PORT, help=argparse.SUPPRESS)
     ap.add_argument("--duration", type=float, help=argparse.SUPPRESS)   # testes: sai sozinho
     args = ap.parse_args(argv)
 
@@ -544,6 +676,21 @@ def main(argv=None):
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     sock.settimeout(0.001)
     wii = ("255.255.255.255" if discover else wii_ip, args.wii_port)
+
+    if args.update is not None:
+        path = args.update or default_dol(here)
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            sys.exit(f"Nao achei o arquivo {path}")
+        if not dol_looks_valid(data):
+            sys.exit(f"{path} nao parece um boot.dol do Wii.")
+        rc = run_update(sock, wii, data, dol_version(path), args.upd_port,
+                        args.duration if args.duration else 180.0)
+        sock.close()
+        sys.exit(rc)
+
     high_res_timer(True)
 
     who = "procurando o Wii na rede..." if discover else f"Wii {wii_ip}:{args.wii_port}"

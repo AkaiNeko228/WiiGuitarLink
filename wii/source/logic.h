@@ -73,4 +73,21 @@ void filter_apply(pad_filter *f, pad_state *st, uint32_t now);
 /* monta o pacote v2 (PACKET_SIZE bytes) */
 int build_packet(uint8_t *p, int player, const pad_state *st, const pad_filter *f, uint32_t seq);
 
+/* ---------------------------------------------- atualizacao pela rede
+ * PC -> Wii (UDP 4242): "WGUO" + versao char[16] + tamanho u32 + crc32 u32 (28 bytes)
+ * Wii -> PC (TCP 4244): conecta, manda "WGUG" e recebe exatamente `tamanho` bytes
+ * Wii -> PC (UDP 4243): "WGUK" instalado, "WGUN" recusado, "WGUE" + mensagem erro */
+#define UPD_PORT        4244
+#define UPD_OFFER_SIZE  28
+#define UPD_MAX_SIZE    (8 * 1024 * 1024)
+
+typedef struct {
+	char version[16];   /* sempre termina com byte zero */
+	uint32_t size, crc;
+} upd_offer;
+
+uint32_t crc32_calc(uint32_t crc, const uint8_t *p, uint32_t n);   /* comece com crc = 0 */
+bool parse_offer(const uint8_t *p, int n, upd_offer *o);
+bool dol_looks_valid(const uint8_t *p, uint32_t n);
+
 #endif

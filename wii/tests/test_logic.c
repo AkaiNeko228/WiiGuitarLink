@@ -263,8 +263,84 @@ static void test_long_random_session(void)
 	CHECK(f.strum_count == (uint8_t)clean);
 }
 
+/* ---------------------------------------------- atualizacao */
+static void put32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = (uint8_t)v; }
+
+static void test_crc32(void)
+{
+	CHECK(crc32_calc(0, (const uint8_t *)"123456789", 9) == 0xCBF43926u);   /* valor padrao do CRC-32 */
+	uint32_t c = crc32_calc(0, (const uint8_t *)"1234", 4);
+	CHECK(crc32_calc(c, (const uint8_t *)"56789", 5) == 0xCBF43926u);       /* em pedacos da o mesmo */
+	CHECK(crc32_calc(0, (const uint8_t *)"", 0) == 0);
+}
+
+static void test_parse_offer(void)
+{
+	uint8_t p[28] = { 'W', 'G', 'U', 'O', '1', '.', '1', '.', '1' };
+	put32(p + 20, 512064);
+	put32(p + 24, 0xDEADBEEF);
+	upd_offer o;
+	CHECK(parse_offer(p, 28, &o));
+	CHECK(strcmp(o.version, "1.1.1") == 0);
+	CHECK(o.size == 512064 && o.crc == 0xDEADBEEF);
+
+	CHECK(!parse_offer(p, 27, &o));               /* tamanho errado */
+	p[0] = 'X';
+	CHECK(!parse_offer(p, 28, &o));               /* outro pacote */
+	p[0] = 'W';
+	put32(p + 20, 10);
+	CHECK(!parse_offer(p, 28, &o));               /* pequeno demais */
+	put32(p + 20, UPD_MAX_SIZE + 1);
+	CHECK(!parse_offer(p, 28, &o));               /* grande demais */
+
+	memset(p + 4, 'A', 16);                       /* versao sem zero no fim + caractere estranho */
+	p[5] = 0x07;
+	put32(p + 20, 1000);
+	CHECK(parse_offer(p, 28, &o));
+	CHECK(strlen(o.version) == 15);
+	CHECK(o.version[1] == '?');
+}
+
+static void make_dol(uint8_t *d, uint32_t n)
+{
+	memset(d, 0, n);
+	put32(d + 0x00, 0x100);
+	put32(d + 0x48, 0x80004000);
+	put32(d + 0x90, n - 0x100);
+	put32(d + 0xE0, 0x80004000);
+}
+
+static void test_dol_check(void)
+{
+	static uint8_t d[4096];
+	make_dol(d, sizeof(d));
+	CHECK(dol_looks_valid(d, sizeof(d)));
+	CHECK(!dol_looks_valid(d, 0x80));                          /* curto */
+	put32(d + 0xE0, 0x1234);
+	CHECK(!dol_looks_valid(d, sizeof(d)));                     /* entrada fora da RAM */
+	make_dol(d, sizeof(d));
+	put32(d + 0x90, sizeof(d));
+	CHECK(!dol_looks_valid(d, sizeof(d)));                     /* secao passa do fim */
+	make_dol(d, sizeof(d));
+	put32(d + 0x90, 0);
+	put32(d + 7 * 4, 0x100); put32(d + 0x48 + 7 * 4, 0x80100000); put32(d + 0x90 + 7 * 4, 16);
+	CHECK(!dol_looks_valid(d, sizeof(d)));                     /* so dados, sem texto */
+
+	/* o boot.dol compilado de verdade */
+	FILE *f = fopen("..\boot.dol", "rb");
+	if (f) {
+		static uint8_t big[4 * 1024 * 1024];
+		uint32_t n = (uint32_t)fread(big, 1, sizeof(big), f);
+		fclose(f);
+		CHECK(dol_looks_valid(big, n));
+	}
+}
+
 int main(void)
 {
+	test_crc32();
+	test_parse_offer();
+	test_dol_check();
 	test_strum_counts_once();
 	test_strum_press_bounce();
 	test_strum_release_bounce();

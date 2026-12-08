@@ -21,6 +21,20 @@ Durante a calibragem a guitarra não manda nada para o jogo.
 
 ![Calibragem](docs/calibragem.png)
 
+### Atualizar o Wii pela rede (sem tirar o cartão SD)
+A partir da versão **1.1.1**, versões novas vão pela rede. Com o WiiGuitar Link aberto no Wii, na pasta `pc` do zip
+novo:
+```
+python wiiguitar_receiver.py IP_DO_WII --update
+```
+A TV pergunta se quer instalar: **A** (ou verde) instala, **B** (ou vermelho) recusa. O Wii baixa o `boot.dol`,
+confere o CRC e se é mesmo um app do Wii, grava `boot.new`, confere de novo no SD, guarda a versão atual em
+`boot.bak` e só então troca. Depois volta ao Homebrew Channel; abra o app de novo. Se algo falhar, a versão antiga
+continua no SD. Para instalar outro arquivo: `--update caminho/boot.dol`.
+A primeira instalação da 1.1.1 ainda precisa ser pelo cartão SD.
+
+![Atualização](docs/atualizacao.png)
+
 ## Conteúdo
 
 | Pasta | O que é |
@@ -112,6 +126,10 @@ pode ser `"auto"`, `wii_ip` vazio = procurar na rede). A inclinação usa `tilt_
 
 ## Protocolo
 
+Atualização: o PC oferece por UDP (`"WGUO"` + versão `char[16]` + tamanho u32 + CRC-32 u32); se aceitar, o Wii
+conecta por **TCP na porta 4244**, manda `"WGUG"` e recebe o arquivo; no fim responde `"WGUK"` (instalado),
+`"WGUN"` (recusado) ou `"WGUE"` + mensagem (erro) na porta 4243.
+
 UDP. O PC manda `WGHI` para o Wii na porta **4242** a cada segundo (ou para a rede toda, se não souber o IP); o
 Wii responde para o IP do PC na porta **4243** com pacotes de 20 bytes (big-endian): `"WGTR"`, versão (2), jogador,
 botões (u16), whammy (u8), flags, pitch (s16), roll (s16), sequência por jogador (u32), contador de palhetadas
@@ -133,7 +151,7 @@ vieram, sem os limites do `config.json`).
 
 ```
 cd pc && python -m unittest discover -s tests -v     # receptor: teclas, palhetada, perdas, emotes, UDP de verdade
-wii	estsuild_tests.bat                            # lógica do Wii (filtros, calibragem, pacote) compilada no PC
+wii\tests\build_tests.bat                            # lógica do Wii (filtros, calibragem, pacote) compilada no PC
 ```
 Os testes do receptor tocam centenas de notas aleatórias passando por uma rede simulada com 20-50% de perda,
 pacotes duplicados e fora de ordem, e conferem que nenhuma nota some, nenhuma sobra e nenhuma tecla fica presa.

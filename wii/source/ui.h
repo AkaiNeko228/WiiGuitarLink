@@ -45,6 +45,19 @@ typedef struct {
 	int save_result;             /* 0 = nao salvo, 1 = salvo, -1 = erro */
 } ui_calib;
 
+/* atualizacao pela rede (o PC oferece um boot.dol novo) */
+enum { UPD_NONE = 0, UPD_OFFER, UPD_DOWNLOADING, UPD_DONE, UPD_ERROR };
+
+typedef struct {
+	int state;          /* UPD_* */
+	char version[16];   /* versao oferecida */
+	uint32_t size;      /* bytes */
+	int progress;       /* 0-100 */
+	char msg[48];       /* erro, ou aviso de sucesso */
+} ui_update;
+
+#define APP_VERSION "1.1.1"
+
 typedef struct {
 	char wii_ip[16];
 	char pc_ip[16];
@@ -61,6 +74,7 @@ typedef struct {
 	bool tilt_on;      /* inclinacao ativa (Star Power) */
 
 	ui_calib calib;
+	ui_update update;
 
 	uint32_t now_ms;
 } ui_state;

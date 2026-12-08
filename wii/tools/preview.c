@@ -106,5 +106,23 @@ int main(int argc, char **argv)
 	st.tilt_on = true; st.whammy = 0;
 	ui_draw(fb, &st);
 	save(dir, "calibrado_inclinado");
+
+	/* atualizacao pela rede */
+	st.tilt_on = false;
+	st.update.state = UPD_OFFER;
+	strcpy(st.update.version, "1.1.2");
+	st.update.size = 513000;
+	ui_draw(fb, &st);
+	save(dir, "atualizacao_oferta");
+
+	st.update.state = UPD_DOWNLOADING;
+	st.update.progress = 62;
+	ui_draw(fb, &st);
+	save(dir, "atualizacao_baixando");
+
+	st.update.state = UPD_ERROR;
+	strcpy(st.update.msg, "Arquivo corrompido (CRC nao bate)");
+	ui_draw(fb, &st);
+	save(dir, "atualizacao_erro");
 	return 0;
 }
