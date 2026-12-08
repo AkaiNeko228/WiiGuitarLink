@@ -13,6 +13,26 @@ Baixe o zip pronto na aba **[Releases](../../releases)**.
 Na TV: status da conexão com o PC, os 4 Wiimotes com bateria, os trastes acendendo, as notas que você toca subindo
 pela pista (com cauda nas notas longas), palheta, whammy e inclinação.
 
+### Temas da tela (botão 2 no Wiimote)
+Aperte só o **2** para trocar o visual (versão 1.2.0). A escolha fica salva em `settings.txt` na pasta do app.
+
+| Clássico | Palco |
+|---|---|
+| ![Clássico](docs/interface.png) | ![Palco](docs/tema_palco.png) |
+| **Painel** | **Sofá** |
+| ![Painel](docs/tema_painel.png) | ![Sofá](docs/tema_sofa.png) |
+| **Retrô** | |
+| ![Retrô](docs/tema_retro.png) | |
+
+- **Clássico**: o visual de sempre.
+- **Palco**: pista em perspectiva, as notas somem no fundo; whammy e inclinação nas laterais.
+- **Painel**: IP grande, os 4 Wiimotes com bateria e a qualidade do Wi-Fi nos últimos segundos (o PC manda as
+  estatísticas enquanto o receptor está aberto).
+- **Sofá**: letras grandes e alto contraste, para ler de longe.
+- **Retrô**: neon de fliperama, placar de palhetadas e palhetadas por minuto.
+
+A calibragem e a atualização sempre usam o visual clássico.
+
 ### Calibragem (1 + 2 no Wiimote)
 Aperte **1 e 2 juntos** para abrir a calibragem: guitarra parada → levantada → whammy solto → whammy no fundo.
 **Verde** (ou A) confirma, **vermelho** (ou B) volta. O Wii escolhe sozinho o eixo da inclinação, calcula o limite
@@ -136,6 +156,8 @@ botões (u16), whammy (u8), flags, pitch (s16), roll (s16), sequência por jogad
 (u8), trastes da última palhetada (u8, bit7 = para cima). Cada mudança é enviada 3 vezes com a mesma sequência
 (o PC ignora as cópias) e o estado é reenviado a cada 25 ms. O PC e o mapper também aceitam o pacote antigo
 (versão 1, 18 bytes).
+Estatísticas: enquanto recebe, o PC manda a cada segundo para a porta 4242 `"WGST"` + recebidos, perdidos e
+palhetadas recuperadas (u32 cada); o tema Painel usa isso para mostrar a qualidade do Wi-Fi.
 Flags: bit0 = guitarra conectada, bit1 = inclinada, bit2 = calibrado (com bit2, o PC usa o bit1 e o whammy como
 vieram, sem os limites do `config.json`).
 

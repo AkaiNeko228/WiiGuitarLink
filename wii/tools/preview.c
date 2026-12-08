@@ -63,7 +63,27 @@ int main(int argc, char **argv)
 		st.pitch = t > 1500 ? 58 : -10;
 		st.packets = t * 3;
 		ui_feed(&st);
-		if (t == 1840) { ui_draw(fb, &st); save(dir, "tocando"); }
+		if (t == 1840) {
+			ui_draw(fb, &st);
+			save(dir, "tocando");
+			/* os 4 temas (botao 2 do Wiimote), com estatisticas da rede vindas do PC */
+			static const uint16_t hist[NET_HIST] = { 0, 0, 4, 0, 12, 0, 0, 31, 6, 0, 0, 2 };
+			static const char *names[THEME_COUNT] = { "", "tema_palco", "tema_painel", "tema_sofa", "tema_retro" };
+			st.net_ok = true;
+			st.net_received = 4518; st.net_lost = 37; st.net_recovered = 5;
+			memcpy(st.net_hist, hist, sizeof(hist));
+			st.net_hist_n = NET_HIST;
+			st.tilt_on = true;
+			for (int th = 1; th < THEME_COUNT; th++) {
+				st.theme = th;
+				ui_draw(fb, &st);
+				save(dir, names[th]);
+			}
+			st.theme_changed_ms = st.now_ms - 300;   /* aviso "TEMA: ..." */
+			ui_draw(fb, &st);
+			save(dir, "tema_aviso");
+			st.theme = THEME_CLASSIC; st.tilt_on = false; st.net_ok = false; st.theme_changed_ms = 0;
+		}
 	}
 
 	/* aguardando PC, sem guitarra */

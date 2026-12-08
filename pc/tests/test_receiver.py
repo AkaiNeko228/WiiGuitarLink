@@ -4,6 +4,7 @@ Rodar na pasta pc:  python -m unittest discover -s tests -v
 import os
 import random
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -315,6 +316,15 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(link.accept(pkt(4, 0, version=1)), 0)
         self.assertEqual(link.accept(pkt(5, DOWN, version=1)), 1)
 
+    def test_stats_packet(self):
+        link = r.Link()
+        link.accept(pkt(1, count=0))
+        link.accept(pkt(4, 0, count=1, info=G))
+        data = link.stats_packet()
+        self.assertEqual(len(data), 16)
+        self.assertEqual(data[:4], b"WGST")
+        self.assertEqual(struct.unpack(">III", data[4:]), (2, 2, 1))
+
     def test_reset_accepts_restarted_wii(self):
         link = r.Link()
         link.accept(pkt(5000, count=50))
@@ -545,6 +555,15 @@ class EndToEndTests(unittest.TestCase):
                     break
                 time.sleep(0.002)
             out, _ = proc.communicate(timeout=10)
+            wii.settimeout(0.2)
+            stats = []
+            try:
+                while True:
+                    d, _ = wii.recvfrom(64)
+                    if d[:4] == b"WGST":
+                        stats.append(struct.unpack(">III", d[4:16]))
+            except socket.timeout:
+                pass
         finally:
             wii.close()
             if proc.poll() is None:
@@ -554,6 +573,8 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual(out.count(f"] {k} aperta"), 4, f"tecla {k}\n{out}")
             self.assertEqual(out.count(f"] {k} solta"), 4, f"tecla {k}\n{out}")
         self.assertIn("perdidos", out)
+        self.assertTrue(stats, "o receptor nao mandou WGST")
+        self.assertGreater(stats[-1][0], 0)
 
     def test_port_in_use_message(self):
         blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

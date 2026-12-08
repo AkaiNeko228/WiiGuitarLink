@@ -460,6 +460,11 @@ class Link:
             self.recovered += n - (1 if edge else 0)
         return n
 
+    def stats_packet(self):
+        """'WGST' + recebidos, perdidos, recuperados (u32 big-endian): o Wii mostra a qualidade da rede."""
+        m = 0xFFFFFFFF
+        return b"WGST" + struct.pack(">III", self.received & m, self.lost & m, self.recovered & m)
+
     def summary(self):
         total = self.received + self.lost
         pct = 100.0 * self.lost / total if total else 0.0
@@ -713,6 +718,8 @@ def main(argv=None):
             if now - last_hello >= HELLO_INTERVAL:
                 try:
                     sock.sendto(b"WGHI", wii)
+                    if connected:
+                        sock.sendto(link.stats_packet(), wii)
                 except OSError as e:
                     print(f"Erro ao enviar para o Wii: {e}")
                 last_hello = now

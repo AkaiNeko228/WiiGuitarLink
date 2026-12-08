@@ -62,6 +62,8 @@ static calib_t cal = { false, false, 45, 1, 0, 255 };
 static ui_calib ucal;          /* estado da tela de calibragem */
 static int cal_chan = -1;
 static char calib_path[160] = "sd:/apps/wiiguitarlink/calib.txt";
+static int theme = THEME_CLASSIC, theme_saved = THEME_CLASSIC;
+static u32 theme_changed_ms = 0;
 static bool sd_ok = false;
 
 static void *xfb[2];
@@ -235,6 +237,72 @@ static void calib_load(void)
 	ucal.axis_roll = strcmp(axis, "roll") == 0;
 	calib_apply_from_ui();
 	ucal.save_result = 1;
+}
+
+/* tema da tela: settings.txt na pasta do app (so grava ao sair, se mudou) */
+static void settings_path(char *out, int len)
+{
+	strncpy(out, calib_path, len - 1);
+	out[len - 1] = 0;
+	char *slash = strrchr(out, '/');
+	if (slash && (int)(slash - out) + 14 < len) strcpy(slash + 1, "settings.txt");
+}
+
+static void settings_load(void)
+{
+	if (!sd_ok) return;
+	char path[176], line[64];
+	settings_path(path, sizeof(path));
+	FILE *f = fopen(path, "r");
+	if (!f) return;
+	int v;
+	while (fgets(line, sizeof(line), f))
+		if (sscanf(line, "theme=%d", &v) == 1 && v >= 0 && v < THEME_COUNT) theme = theme_saved = v;
+	fclose(f);
+}
+
+static void settings_save(void)
+{
+	if (!sd_ok || theme == theme_saved) return;
+	char path[176];
+	settings_path(path, sizeof(path));
+	FILE *f = fopen(path, "w");
+	if (!f) return;
+	fprintf(f, "theme=%d\n", theme);
+	if (fclose(f) == 0) theme_saved = theme;
+}
+
+/* estatisticas da rede que o PC manda: "WGST" + recebidos, perdidos, recuperados (u32) */
+static u32 net_prev_recv, net_prev_lost;
+static bool net_have_prev;
+static u64 net_last_ms;
+
+static u32 rd32(const u8 *b) { return ((u32)b[0] << 24) | ((u32)b[1] << 16) | ((u32)b[2] << 8) | b[3]; }
+
+static void net_stats_packet(const u8 *b, u64 t)
+{
+	u32 recv = rd32(b + 4), lost = rd32(b + 8), rec = rd32(b + 12);
+	LWP_MutexLock(lock);
+	if (net_have_prev && recv >= net_prev_recv && lost >= net_prev_lost) {
+		u32 dr = recv - net_prev_recv, dl = lost - net_prev_lost;
+		u16 pm = (dr + dl) ? (u16)(dl * 1000 / (dr + dl)) : 0;
+		if (shared.net_hist_n == NET_HIST) {
+			memmove(shared.net_hist, shared.net_hist + 1, sizeof(u16) * (NET_HIST - 1));
+			shared.net_hist_n--;
+		}
+		shared.net_hist[shared.net_hist_n++] = pm;
+	} else if (net_have_prev) {
+		shared.net_hist_n = 0;          /* receptor reiniciou */
+	}
+	net_prev_recv = recv;
+	net_prev_lost = lost;
+	net_have_prev = true;
+	shared.net_received = recv;
+	shared.net_lost = lost;
+	shared.net_recovered = rec;
+	shared.net_ok = true;
+	net_last_ms = t;
+	LWP_MutexUnlock(lock);
 }
 
 /* trata os botoes na tela de calibragem (canal que abriu) */
@@ -451,6 +519,7 @@ static void *input_thread(void *arg)
 	memset(st, 0, sizeof(st));
 	memset(filt, 0, sizeof(filt));
 	bool combo_prev[4] = { false };
+	bool two_prev[4] = { false }, two_spoiled[4] = { false };   /* botao 2 sozinho troca o tema */
 	bool pc_was_ok = false;
 	u64 rumble_until = 0;
 
@@ -462,6 +531,10 @@ static void *input_thread(void *arg)
 			socklen_t fl = sizeof(from);
 			s32 n = net_recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *)&from, &fl);
 			if (n <= 0) break;
+			if (n == 16 && memcmp(buf, "WGST", 4) == 0) {
+				net_stats_packet(buf, now_ms());
+				continue;
+			}
 			upd_offer o;
 			bool is_offer = parse_offer(buf, n, &o);
 			if ((n >= 4 && memcmp(buf, "WGHI", 4) == 0) || is_offer) {
@@ -561,6 +634,18 @@ static void *input_thread(void *arg)
 			}
 			combo_prev[c] = combo;
 
+			/* botao 2 sozinho (soltou sem ter apertado o 1 junto): proximo tema */
+			bool two = held & WPAD_BUTTON_2;
+			if (two && (held & WPAD_BUTTON_1)) two_spoiled[c] = true;
+			if (!two && two_prev[c]) {
+				if (!two_spoiled[c] && !ucal.active && !upd_busy) {
+					theme = (theme + 1) % THEME_COUNT;
+					theme_changed_ms = (u32)t;
+				}
+				two_spoiled[c] = false;
+			}
+			two_prev[c] = two;
+
 			/* durante a calibragem esse jogador manda estado neutro (nao dispara nada no jogo) */
 			pad_state out = st[c];
 			if ((ucal.active && c == cal_chan) || upd_busy) { out.buttons = 0; out.whammy = 0; out.flags &= 1; }
@@ -612,6 +697,13 @@ static void *input_thread(void *arg)
 		shared.tilt_on = present[sel] && (st[sel].flags & 2);
 		shared.calib = ucal;
 		shared.update = upd;
+		shared.theme = theme;
+		shared.theme_changed_ms = theme_changed_ms;
+		if (shared.net_ok && t - net_last_ms > 3000) {   /* receptor fechou */
+			shared.net_ok = false;
+			shared.net_hist_n = 0;
+			net_have_prev = false;
+		}
 		if (ucal.active && cal_chan >= 0) {   /* mostra os valores de quem esta calibrando */
 			shared.pitch = st[cal_chan].pitch;
 			shared.roll = st[cal_chan].roll;
@@ -656,6 +748,7 @@ int main(int argc, char **argv)
 	}
 	memset(&ucal, 0, sizeof(ucal));
 	calib_load();
+	settings_load();
 
 	printf("\x1b[2J\x1b[2;0H  WiiGuitar Link\n\n  Conectando na rede...\n");
 
@@ -709,6 +802,7 @@ int main(int argc, char **argv)
 
 	LWP_JoinThread(th, NULL);
 	if (upd_started) LWP_JoinThread(upd_th, NULL);
+	if (upd_state() != UPD_DONE) settings_save();
 	net_close(sock);
 	return 0;
 }

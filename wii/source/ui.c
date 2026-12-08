@@ -143,6 +143,20 @@ static int nnotes;
 static uint16_t prev_buttons;
 static uint32_t flash_at[5];
 static bool feed_init;
+#define NOTE_LIFE_MS 1500
+#define STRUM_RING 128
+static uint32_t strum_total;
+static uint32_t strum_times[STRUM_RING];
+static int strum_pos;
+
+/* palhetadas por minuto (pelas dos ultimos 10 s) */
+static int strums_per_min(uint32_t now)
+{
+	int n = 0;
+	for (int i = 0; i < STRUM_RING; i++)
+		if (strum_times[i] && now - strum_times[i] < 10000) n++;
+	return n * 6;
+}
 
 static int lane_x(int l) { return HW_X + HW_W / 10 + l * (HW_W / 5); }
 
@@ -155,6 +169,9 @@ void ui_feed(const ui_state *st)
 	if (!feed_init) { feed_init = true; for (int l = 0; l < 5; l++) flash_at[l] = 0; }
 
 	if ((b & STRUM) && !(prev_buttons & STRUM)) {
+		strum_total++;
+		strum_times[strum_pos] = now;
+		strum_pos = (strum_pos + 1) % STRUM_RING;
 		for (int l = 0; l < 5; l++) {
 			if (!(b & (1 << l))) continue;
 			for (int k = 0; k < nnotes; k++)
@@ -167,12 +184,11 @@ void ui_feed(const ui_state *st)
 	for (int k = 0; k < nnotes; k++)
 		if (notes[k].open && !(b & (1 << notes[k].lane))) { notes[k].open = false; notes[k].end = now; }
 
-	/* remove notas que ja sairam por cima */
+	/* remove notas que ja sairam da tela em todos os temas */
 	int w = 0;
 	for (int k = 0; k < nnotes; k++) {
 		uint32_t tail = notes[k].open ? now : notes[k].end;
-		float tail_y = STRIKE_Y - (now - tail) * SPEED;
-		if (tail_y > HW_Y - 30) notes[w++] = notes[k];
+		if (now - tail < NOTE_LIFE_MS) notes[w++] = notes[k];
 	}
 	nnotes = w;
 	prev_buttons = b;
@@ -347,7 +363,7 @@ static void draw_header(const ui_state *st)
 static void draw_footer(const ui_state *st)
 {
 	char buf[96];
-	snprintf(buf, sizeof(buf), "HOME: sair   1+2: calibrar   pacotes: %lu   envio: %d   %s",
+	snprintf(buf, sizeof(buf), "HOME sair  1+2 calibrar  2 tema  pacotes %lu  envio %d  %s",
 	         (unsigned long)st->packets, st->send_ret,
 	         !st->calib.has ? "sem calib." : (st->calib.save_result < 0 ? "calib. nao salva" : "calib. ok"));
 	text(32, 440, buf, 1, C_FAINT);
@@ -431,7 +447,8 @@ static void draw_calib(const ui_state *st)
 	text(x0 + 440, hy - 1, "1+2: sair", 1, C_DIM);
 }
 
-/* --------------------------------------------------------------- tudo */
+#include "ui_themes.inc"
+
 /* --------------------------------------------------------- atualizacao */
 static void draw_update(const ui_state *st)
 {
@@ -477,12 +494,11 @@ static void draw_update(const ui_state *st)
 	}
 }
 
-void ui_draw(uint32_t *fb, const ui_state *st)
+static void draw_classic(const ui_state *st)
 {
-	FB = fb;
 	for (int y = 0; y < UI_H_PX; y++) {
 		uint32_t c = mix(C_BG_TOP, C_BG_BOT, y * 256 / UI_H_PX);
-		for (int x = 0; x < UI_W; x++) fb[y * UI_W + x] = c;
+		for (int x = 0; x < UI_W; x++) FB[y * UI_W + x] = c;
 	}
 	draw_header(st);
 
@@ -501,5 +517,35 @@ void ui_draw(uint32_t *fb, const ui_state *st)
 		draw_pills(st);
 	}
 	draw_footer(st);
+}
+
+const char *ui_theme_name(int theme)
+{
+	static const char *names[THEME_COUNT] = { "CLASSICO", "PALCO", "PAINEL", "SOFA", "RETRO" };
+	return theme >= 0 && theme < THEME_COUNT ? names[theme] : "?";
+}
+
+void ui_draw(uint32_t *fb, const ui_state *st)
+{
+	FB = fb;
+	/* a calibragem usa sempre a tela classica */
+	int theme = st->calib.active ? THEME_CLASSIC : st->theme;
+	switch (theme) {
+	case THEME_PALCO:  draw_palco(st); break;
+	case THEME_PAINEL: draw_painel(st); break;
+	case THEME_SOFA:   draw_sofa(st); break;
+	case THEME_RETRO:  draw_retro(st); break;
+	default:           draw_classic(st); break;
+	}
+	/* nome do tema logo depois de trocar */
+	uint32_t age = st->now_ms - st->theme_changed_ms;
+	if (st->theme_changed_ms && age < 1500 && !st->calib.active) {
+		char buf[32];
+		snprintf(buf, sizeof(buf), "TEMA: %s", ui_theme_name(theme));
+		int w = text_w(buf, 2) + 40;
+		rrect(320 - w / 2, 200, w, 52, 26, 0x000000);
+		rrect_border(320 - w / 2, 200, w, 52, 26, 2, C_ACCENT, 0x15121F);
+		text_c(320, 210, buf, 2, C_TEXT);
+	}
 	if (st->update.state != UPD_NONE) draw_update(st);
 }

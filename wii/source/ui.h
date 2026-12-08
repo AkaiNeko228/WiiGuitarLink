@@ -56,7 +56,13 @@ typedef struct {
 	char msg[48];       /* erro, ou aviso de sucesso */
 } ui_update;
 
-#define APP_VERSION "1.1.1"
+#define APP_VERSION "1.2.0"
+
+/* temas da tela (botao 2 do Wiimote troca) */
+enum { THEME_CLASSIC = 0, THEME_PALCO, THEME_PAINEL, THEME_SOFA, THEME_RETRO, THEME_COUNT };
+const char *ui_theme_name(int theme);
+
+#define NET_HIST 12   /* segundos de historico da qualidade do Wi-Fi */
 
 typedef struct {
 	char wii_ip[16];
@@ -75,6 +81,15 @@ typedef struct {
 
 	ui_calib calib;
 	ui_update update;
+
+	int theme;                 /* THEME_* */
+	uint32_t theme_changed_ms; /* mostra o nome do tema por um instante */
+
+	/* estatisticas que o PC manda (receptor 1.2+) */
+	bool net_ok;
+	uint32_t net_received, net_lost, net_recovered;
+	uint16_t net_hist[NET_HIST];   /* perda por segundo, em milesimos (0-1000), mais antigo primeiro */
+	int net_hist_n;
 
 	uint32_t now_ms;
 } ui_state;
