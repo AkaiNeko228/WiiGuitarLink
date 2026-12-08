@@ -60,5 +60,7 @@
   "tilt_threshold": 45,
   "whammy_threshold": 60,
   "strum_grace_ms": 40,
+  "min_hold_ms": 25,
+  "retap_gap_ms": 20,
   "player": 1
 }

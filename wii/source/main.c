@@ -5,9 +5,9 @@
  * por UDP para o PC. O PC "se apresenta" mandando "WGHI" para a porta
  * 4242 do Wii; o Wii responde para o IP do PC na porta 4243.
  *
- * Pacote (big-endian, 18 bytes):
+ * Pacote (big-endian, 20 bytes):
  *   0  char[4] "WGTR"
- *   4  u8      versao (1)
+ *   4  u8      versao (2)
  *   5  u8      jogador (0-3)
  *   6  u16     botoes (ver UB_* em ui.h)
  *   8  u8      whammy 0-255
@@ -16,6 +16,13 @@
  *  10  s16     pitch (graus)
  *  12  s16     roll  (graus)
  *  14  u32     sequencia
+ *  18  u8      contador de palhetadas (o PC recupera palhetadas cujo pacote se perdeu)
+ *  19  u8      trastes na ultima palhetada (bits 0-4), bit7 = palheta para cima
+ *
+ * Confiabilidade: palheta e trastes passam por um filtro anti-repique e a
+ * guitarra que "pisca" no conector por menos de 200 ms mantem o estado
+ * (logic.c); cada mudanca e enviada 3 vezes (mesma sequencia) e o estado e
+ * reenviado a cada 25 ms.
  *
  * Estrutura: uma thread le os controles e cuida da rede a cada 1 ms;
  * a thread principal so desenha a interface (ui.c) a 60 quadros/s.
@@ -33,30 +40,20 @@
 #include <ogc/lwp_watchdog.h>
 #include <fat.h>
 #include "ui.h"
+#include "logic.h"
 
 #define IOS_O_NONBLOCK 0x04   /* "nao bloquear" no IOS (o O_NONBLOCK do newlib e outro valor) */
 
 #define PORT          4242   /* Wii escuta aqui */
 #define PC_PORT       4243   /* PC escuta aqui */
-#define HEARTBEAT_MS  50     /* reenvia o estado mesmo sem mudancas */
+#define HEARTBEAT_MS  25     /* reenvia o estado mesmo sem mudancas */
+#define REPEATS       2      /* copias extras de cada mudanca (Wi-Fi perde pacotes) */
+#define REPEAT_MS     4      /* intervalo entre as copias */
 #define PC_TIMEOUT_MS 5000   /* sem "WGHI" por esse tempo = PC desconectado */
 #define BATTERY_MS    10000  /* pede o status (bateria) do Wiimote */
-
-typedef struct {
-	u16 buttons;
-	u8 whammy;       /* calibrado (o que vai para o PC) */
-	u8 whammy_raw;   /* bruto, para a calibragem */
-	u8 flags;
-	s16 pitch, roll;
-} pad_state;
+#define RUMBLE_MS     150    /* vibrada quando o PC conecta */
 
 /* calibragem em uso */
-typedef struct {
-	bool has, axis_roll;
-	int threshold, sign;
-	int wmin, wmax;
-} calib_t;
-
 static calib_t cal = { false, false, 45, 1, 0, 255 };
 static ui_calib ucal;          /* estado da tela de calibragem */
 static int cal_chan = -1;
@@ -178,39 +175,23 @@ static void read_pad(int chan, pad_state *st)
 	}
 }
 
-/* aplica a calibragem: whammy 0-255 e bit de inclinacao */
-static void apply_calib(pad_state *st)
-{
-	if (!cal.has || !(st->flags & 1)) { st->whammy = st->whammy_raw; return; }
-	int range = cal.wmax - cal.wmin;
-	int w = range > 0 ? (st->whammy_raw - cal.wmin) * 255 / range : st->whammy_raw;
-	if (w < 8) w = 0;              /* zona morta: alavanca solta = 0 */
-	if (w > 255) w = 255;
-	st->whammy = (u8)w;
-	int v = cal.axis_roll ? st->roll : st->pitch;
-	if ((v - cal.threshold) * cal.sign >= 0) st->flags |= 2;
-	st->flags |= 4;
-}
-
 /* ------------------------------------------------------------ calibragem */
 static void calib_compute(void)
 {
-	int dp = ucal.up_pitch - ucal.rest_pitch, dr = ucal.up_roll - ucal.rest_roll;
-	ucal.axis_roll = abs(dr) > abs(dp);
-	int d = ucal.axis_roll ? dr : dp;
-	int rest = ucal.axis_roll ? ucal.rest_roll : ucal.rest_pitch;
-	ucal.threshold = rest + d / 2;
-	ucal.small_tilt = abs(d) < 15;
+	tilt_result r = calib_tilt(ucal.rest_pitch, ucal.rest_roll, ucal.up_pitch, ucal.up_roll);
+	ucal.axis_roll = r.axis_roll;
+	ucal.threshold = r.threshold;
+	ucal.small_tilt = r.small_tilt;
 	if (ucal.wmax < ucal.wmin) { int t = ucal.wmax; ucal.wmax = ucal.wmin; ucal.wmin = t; }
 }
 
 static void calib_apply_from_ui(void)
 {
-	int d = ucal.axis_roll ? ucal.up_roll - ucal.rest_roll : ucal.up_pitch - ucal.rest_pitch;
+	tilt_result r = calib_tilt(ucal.rest_pitch, ucal.rest_roll, ucal.up_pitch, ucal.up_roll);
 	cal.has = true;
 	cal.axis_roll = ucal.axis_roll;
 	cal.threshold = ucal.threshold;
-	cal.sign = d >= 0 ? 1 : -1;
+	cal.sign = r.sign;
 	cal.wmin = ucal.wmin;
 	cal.wmax = ucal.wmax;
 	ucal.has = true;
@@ -279,20 +260,6 @@ static void calib_input(int c, const pad_state *st)
 	}
 }
 
-static int build_packet(u8 *p, int player, const pad_state *st, u32 seq)
-{
-	memcpy(p, "WGTR", 4);
-	p[4] = 1;
-	p[5] = (u8)player;
-	p[6] = st->buttons >> 8;  p[7] = st->buttons & 0xFF;
-	p[8] = st->whammy;
-	p[9] = st->flags;
-	p[10] = (u16)st->pitch >> 8; p[11] = (u16)st->pitch & 0xFF;
-	p[12] = (u16)st->roll >> 8;  p[13] = (u16)st->roll & 0xFF;
-	p[14] = seq >> 24; p[15] = seq >> 16; p[16] = seq >> 8; p[17] = seq;
-	return 18;
-}
-
 static int battery_pct(int chan)
 {
 	int lvl = WPAD_BatteryLevel(chan);   /* bruto: ~200 = pilhas novas */
@@ -308,14 +275,22 @@ static void *input_thread(void *arg)
 	u64 last_hello = 0, last_battery = 0;
 	char pc_ip[16] = "";
 	s32 send_ret = 0;
-	u32 packets = 0, seq = 0;
+	u32 packets = 0, seq[4] = { 0 };   /* sequencia por jogador: o PC mede perdas */
 
 	pad_state st[4], last_sent[4];
+	pad_filter filt[4];
 	bool present[4] = { false };
 	u64 last_send[4] = { 0 };
+	u8 last_pkt[4][PACKET_SIZE];
+	int rep_left[4] = { 0 };
+	u64 next_rep[4] = { 0 };
+	u8 sent_count[4] = { 0 };
 	memset(last_sent, 0xFF, sizeof(last_sent));
 	memset(st, 0, sizeof(st));
+	memset(filt, 0, sizeof(filt));
 	bool combo_prev[4] = { false };
+	bool pc_was_ok = false;
+	u64 rumble_until = 0;
 
 	while (running) {
 		/* 1) PC mandou "WGHI"? (socket nao-bloqueante) */
@@ -339,6 +314,17 @@ static void *input_thread(void *arg)
 		u64 t = now_ms();
 		if (pc_ok && t - last_hello > PC_TIMEOUT_MS) pc_ok = false;
 
+		/* PC acabou de conectar: vibra os Wiimotes rapidinho */
+		if (pc_ok && !pc_was_ok) {
+			rumble_until = t + RUMBLE_MS;
+			for (int c = 0; c < 4; c++) if (present[c]) WPAD_Rumble(c, 1);
+		}
+		pc_was_ok = pc_ok;
+		if (rumble_until && t >= rumble_until) {
+			rumble_until = 0;
+			for (int c = 0; c < 4; c++) WPAD_Rumble(c, 0);
+		}
+
 		/* 2) controles + envio */
 		WPAD_ScanPads();
 		bool ask_battery = t - last_battery >= BATTERY_MS;
@@ -347,12 +333,21 @@ static void *input_thread(void *arg)
 		for (int c = 0; c < 4; c++) {
 			u32 type;
 			present[c] = WPAD_Probe(c, &type) == WPAD_ERR_NONE;
-			if (!present[c]) continue;
+			if (!present[c]) {
+				memset(&filt[c], 0, sizeof(filt[c]));
+				filt[c].strum_count = sent_count[c];   /* sem pular o contador quando voltar */
+				rep_left[c] = 0;
+				continue;
+			}
 			if (WPAD_ButtonsDown(c) & WPAD_BUTTON_HOME) running = false;
 			if (ask_battery) WPAD_PadStatus(c);
 
 			read_pad(c, &st[c]);
-			apply_calib(&st[c]);
+			u8 count_before = filt[c].strum_count;
+			filter_apply(&filt[c], &st[c], (u32)t);
+			if (ucal.active && c == cal_chan)
+				filt[c].strum_count = count_before;   /* palhetadas na calibragem nao vao para o jogo */
+			apply_calib(&cal, &st[c]);
 
 			/* 1 + 2 juntos: abre/fecha a calibragem */
 			u32 held = WPAD_ButtonsHeld(c);
@@ -369,14 +364,26 @@ static void *input_thread(void *arg)
 			pad_state out = st[c];
 			if (ucal.active && c == cal_chan) { out.buttons = 0; out.whammy = 0; out.flags &= 1; }
 
-			bool changed = memcmp(&out, &last_sent[c], sizeof(pad_state)) != 0;
+			bool changed = memcmp(&out, &last_sent[c], sizeof(pad_state)) != 0
+			            || filt[c].strum_count != sent_count[c];
 			if (pc_ok && (changed || t - last_send[c] >= HEARTBEAT_MS)) {
-				u8 pkt[18];
-				int len = build_packet(pkt, c, &out, seq++);
-				send_ret = net_sendto(sock, pkt, len, 0, (struct sockaddr *)&pc, 8);
-				if (send_ret > 0) packets++;
-				last_sent[c] = out;
-				last_send[c] = t;
+				build_packet(last_pkt[c], c, &out, &filt[c], seq[c]);
+				send_ret = net_sendto(sock, last_pkt[c], PACKET_SIZE, 0, (struct sockaddr *)&pc, 8);
+				if (send_ret > 0) {
+					packets++;
+					seq[c]++;
+					/* so considera enviado se deu certo: senao tenta de novo na proxima volta */
+					last_sent[c] = out;
+					sent_count[c] = filt[c].strum_count;
+					last_send[c] = t;
+					rep_left[c] = changed ? REPEATS : 0;
+					next_rep[c] = t + REPEAT_MS;
+				}
+			} else if (pc_ok && rep_left[c] > 0 && t >= next_rep[c]) {
+				/* copia da ultima mudanca (mesma sequencia: o PC ignora se ja recebeu) */
+				if (net_sendto(sock, last_pkt[c], PACKET_SIZE, 0, (struct sockaddr *)&pc, 8) > 0) packets++;
+				rep_left[c]--;
+				next_rep[c] = t + REPEAT_MS;
 			}
 		}
 

@@ -5,9 +5,11 @@ Recebe o estado da guitarra enviado pelo Wii (UDP) e aperta teclas do
 teclado, para jogar Clone Hero ou Fortnite Festival.
 
 Uso:
+    python wiiguitar_receiver.py                               (acha o Wii sozinho na rede)
     python wiiguitar_receiver.py 192.168.0.50                  (perfil clonehero)
     python wiiguitar_receiver.py 192.168.0.50 -p fortnite
     python wiiguitar_receiver.py 192.168.0.50 --monitor        (so mostra, nao aperta teclas)
+    python wiiguitar_receiver.py 192.168.0.50 --stats          (mostra perdas de pacote a cada 5 s)
 
 Sem dependencias: so Python 3 do Windows.
 """
@@ -19,12 +21,13 @@ import socket
 import struct
 import sys
 import time
-from ctypes import wintypes
 
-PORT = 4242
+WII_PORT = 4242
+PC_PORT = 4243
 HELLO_INTERVAL = 1.0      # s entre "WGHI" para o Wii
 RELEASE_TIMEOUT = 0.5     # s sem pacotes -> solta todas as teclas
-RETAP_GAP = 0.012         # s entre soltar e apertar de novo a mesma tecla
+MAX_RECOVER = 4           # palhetadas perdidas recuperadas de uma vez (mais que isso = ressincroniza)
+STATS_INTERVAL = 5.0
 
 BUTTON_BITS = [
     "green", "red", "yellow", "blue", "orange",
@@ -33,48 +36,10 @@ BUTTON_BITS = [
     "wm_a", "wm_b", "wm_1",
 ]
 FRETS = ["green", "red", "yellow", "blue", "orange"]
-PACKET = struct.Struct(">4sBBHBBhhI")
-
-# ----------------------------------------------------------------------------
-# Envio de teclas (SendInput com scancode: funciona em jogos DirectInput/RawInput)
-# ----------------------------------------------------------------------------
-user32 = ctypes.WinDLL("user32", use_last_error=True)
-
-INPUT_KEYBOARD = 1
-KEYEVENTF_EXTENDEDKEY = 0x0001
-KEYEVENTF_KEYUP = 0x0002
-KEYEVENTF_SCANCODE = 0x0008
-MAPVK_VK_TO_VSC = 0
-ULONG_PTR = ctypes.c_size_t
-
-
-class KEYBDINPUT(ctypes.Structure):
-    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD),
-                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD),
-                ("dwExtraInfo", ULONG_PTR)]
-
-
-class MOUSEINPUT(ctypes.Structure):
-    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG),
-                ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
-                ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
-
-
-INPUT_MOUSE = 0
-MOUSEEVENTF_MOVE = 0x0001
-
-
-class _INPUTUNION(ctypes.Union):
-    _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT)]
-
-
-class INPUT(ctypes.Structure):
-    _anonymous_ = ("u",)
-    _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
-
-
-user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
-user32.MapVirtualKeyW.argtypes = (wintypes.UINT, wintypes.UINT)
+HEADER = struct.Struct(">4sBBHBBhhI")       # v1: 18 bytes
+STRUM_EXT = struct.Struct(">BB")             # v2: + contador de palhetadas, trastes da palhetada
+PACKET_V1 = HEADER.size
+PACKET_V2 = HEADER.size + STRUM_EXT.size
 
 VK = {
     "enter": 0x0D, "escape": 0x1B, "esc": 0x1B, "space": 0x20, "tab": 0x09,
@@ -98,51 +63,165 @@ EXTENDED = {"left", "up", "right", "down", "insert", "delete", "home", "end",
             "pageup", "pagedown", "rctrl"}
 
 
-class Keyboard:
-    def __init__(self, dry_run=False):
-        self.dry_run = dry_run
-        self.down = set()
+# ----------------------------------------------------------------------------
+# Envio de teclas (SendInput com scancode: funciona em jogos DirectInput/RawInput)
+# ----------------------------------------------------------------------------
+class WinInput:
+    """Saida real: SendInput do Windows."""
 
-    def _send(self, name, up):
-        if self.dry_run:
-            print(f"  [tecla] {name} {'solta' if up else 'aperta'}")
-            return
-        vk = VK[name]
-        scan = user32.MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)
-        flags = KEYEVENTF_SCANCODE | (KEYEVENTF_KEYUP if up else 0)
+    def __init__(self):
+        from ctypes import wintypes
+        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        ULONG_PTR = ctypes.c_size_t
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD),
+                        ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD),
+                        ("dwExtraInfo", ULONG_PTR)]
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG),
+                        ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+                        ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+        class _U(ctypes.Union):
+            _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT)]
+
+        class INPUT(ctypes.Structure):
+            _anonymous_ = ("u",)
+            _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+
+        self.KEYBDINPUT, self.MOUSEINPUT, self.INPUT = KEYBDINPUT, MOUSEINPUT, INPUT
+        self.user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
+        self.user32.MapVirtualKeyW.argtypes = (wintypes.UINT, wintypes.UINT)
+
+    def key(self, name, down):
+        scan = self.user32.MapVirtualKeyW(VK[name], 0)
+        flags = 0x0008 | (0 if down else 0x0002)       # SCANCODE | KEYUP
         if name in EXTENDED:
-            flags |= KEYEVENTF_EXTENDEDKEY
-        inp = INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(0, scan, flags, 0, 0))
-        user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+            flags |= 0x0001
+        inp = self.INPUT(type=1, ki=self.KEYBDINPUT(0, scan, flags, 0, 0))
+        if self.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(self.INPUT)) != 1:
+            print(f"  aviso: o Windows recusou a tecla '{name}' (jogo rodando como administrador?)")
 
-    def press(self, name):
-        if name and name not in self.down:
-            self._send(name, False)
-            self.down.add(name)
+    def mouse(self, dx, dy):
+        inp = self.INPUT(type=0, mi=self.MOUSEINPUT(int(dx), int(dy), 0, 0x0001, 0, 0))
+        self.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(self.INPUT))
 
-    def release(self, name):
-        if name and name in self.down:
-            self._send(name, True)
-            self.down.discard(name)
 
-    def release_all(self):
+class PrintOutput:
+    """--dry-run: so mostra."""
+
+    def __init__(self):
+        self.t0 = time.monotonic()
+
+    def key(self, name, down):
+        print(f"  [{(time.monotonic() - self.t0) * 1000:8.1f} ms] {name} {'aperta' if down else 'solta'}")
+
+    def mouse(self, dx, dy):
+        print(f"  [{(time.monotonic() - self.t0) * 1000:8.1f} ms] mouse {dx:+d} {dy:+d}")
+
+
+class Keyboard:
+    """Fila de teclas com tempos minimos, para o jogo nunca perder um toque:
+    - uma tecla fica apertada pelo menos `min_hold` (toque rapido demais some
+      entre dois quadros do jogo);
+    - entre soltar e apertar de novo a mesma tecla passa pelo menos `retap_gap`.
+    Pedidos que chegam antes disso ficam na fila e saem no tick()."""
+
+    def __init__(self, out, min_hold=0.025, retap_gap=0.020):
+        self.out = out
+        self.min_hold = min_hold
+        self.gap = retap_gap
+        self.down = {}       # tecla -> apertada desde
+        self.up_since = {}   # tecla -> solta desde
+        self.queue = {}      # tecla -> [True/False, ...] estados pedidos
+
+    def is_down(self, name):
+        return name in self.down
+
+    def wants_down(self, name):
+        q = self.queue.get(name)
+        return q[-1] if q else name in self.down
+
+    def press(self, name, now):
+        self._want(name, True, now)
+
+    def release(self, name, now):
+        self._want(name, False, now)
+
+    def retap(self, name, now):
+        """Palhetada com o traste ja segurado: solta e aperta de novo."""
+        if not name:
+            return
+        if self.wants_down(name):
+            self._append(name, False)
+        self._append(name, True)
+        self._pump(name, now)
+
+    def tap(self, name, now):
+        self.retap(name, now)
+        self._append(name, False)
+        self._pump(name, now)
+
+    def _append(self, name, want):
+        q = self.queue.setdefault(name, [])
+        cur = q[-1] if q else name in self.down
+        if cur != want:
+            q.append(want)
+
+    def _want(self, name, want, now):
+        if not name:
+            return
+        self._append(name, want)
+        self._pump(name, now)
+
+    def _pump(self, name, now):
+        q = self.queue.get(name)
+        while q:
+            want = q[0]
+            if want == (name in self.down):
+                q.pop(0)
+                continue
+            if want:
+                if now - self.up_since.get(name, -1e9) < self.gap - 1e-9:
+                    break
+                self.out.key(name, True)
+                self.down[name] = now
+            else:
+                if now - self.down[name] < self.min_hold - 1e-9:
+                    break
+                self.out.key(name, False)
+                del self.down[name]
+                self.up_since[name] = now
+            q.pop(0)
+
+    def tick(self, now):
+        for name in [n for n, q in self.queue.items() if q]:
+            self._pump(name, now)
+
+    def busy(self):
+        return any(self.queue.values())
+
+    def release_all(self, now):
+        self.queue.clear()
         for name in list(self.down):
-            self.release(name)
+            self.out.key(name, False)
+            del self.down[name]
+            self.up_since[name] = now
 
     def mouse_move(self, dx, dy):
-        if not dx and not dy:
-            return
-        if self.dry_run:
-            print(f"  [mouse] move {dx:+d} {dy:+d}")
-            return
-        inp = INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(int(dx), int(dy), 0, MOUSEEVENTF_MOVE, 0, 0))
-        user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+        if dx or dy:
+            self.out.mouse(dx, dy)
 
 
 class EmoteWheel:
     """Joystick da guitarra -> roda de emotes do Fortnite.
     Inclinou o joystick: segura a tecla de emote (B) e, depois que a roda abre,
-    move o mouse na direcao do joystick. Soltou: solta a tecla (usa o emote)."""
+    move o mouse na direcao do joystick. Soltou: solta a tecla (usa o emote).
+    Mesmo um toque rapido no joystick espera a roda abrir e o mouse chegar."""
+
+    SETTLE = 0.030   # s com o mouse parado antes de soltar a tecla
 
     def __init__(self, kb, cfg):
         self.kb = kb
@@ -150,7 +229,9 @@ class EmoteWheel:
         self.dist = cfg.get("mouse_distance", 300)
         self.delay = cfg.get("open_delay_ms", 80) / 1000.0
         self.open = False
+        self.closing = False
         self.opened_at = 0.0
+        self.moved_at = 0.0
         self.target = (0, 0)
         self.moved = (0, 0)
 
@@ -160,29 +241,36 @@ class EmoteWheel:
         if dx or dy:
             n = (dx * dx + dy * dy) ** 0.5
             self.target = (round(dx / n * self.dist), round(dy / n * self.dist))
+            self.closing = False
             if not self.open:
-                self.kb.press(self.key)
+                self.kb.press(self.key, now)
                 self.open = True
                 self.opened_at = now
                 self.moved = (0, 0)
         elif self.open:
-            self._apply()           # garante que o mouse chegou antes de soltar
-            self.kb.release(self.key)
-            self.open = False
-
-    def _apply(self):
-        mx, my = self.target[0] - self.moved[0], self.target[1] - self.moved[1]
-        self.kb.mouse_move(mx, my)
-        self.moved = self.target
+            self.closing = True
+        self.tick(now)
 
     def tick(self, now):
-        if self.open and now - self.opened_at >= self.delay and self.target != self.moved:
-            self._apply()
+        if not self.open:
+            return
+        if now - self.opened_at >= self.delay - 1e-9 and self.target != self.moved:
+            mx, my = self.target[0] - self.moved[0], self.target[1] - self.moved[1]
+            self.kb.mouse_move(mx, my)
+            self.moved = self.target
+            self.moved_at = now
+        if self.closing and self.moved == self.target and self.moved != (0, 0) \
+                and now - self.moved_at >= self.SETTLE - 1e-9:
+            self.kb.release(self.key, now)
+            self.open = self.closing = False
 
-    def reset(self):
+    def busy(self):
+        return self.open
+
+    def reset(self, now):
         if self.open:
-            self.kb.release(self.key)
-            self.open = False
+            self.kb.release(self.key, now)
+        self.open = self.closing = False
 
 
 # ----------------------------------------------------------------------------
@@ -194,39 +282,53 @@ class Mapper:
     def __init__(self, kb, keys, emote=None):
         self.kb = kb
         self.keys = keys
-        self.pending = []   # (quando, tecla) para re-apertos atrasados
         self.emote = emote
+        self.active = {}
+        self.prev = {}
 
     def key(self, action):
         return self.keys.get(action) or ""
 
-    def set_action(self, action, active):
+    def set_action(self, action, on, now):
         k = self.key(action)
         if not k:
             return
-        if active:
-            self.kb.press(k)
+        if on:
+            self.kb.press(k, now)
         elif not self._shared_active(k):
-            self.kb.release(k)
+            self.kb.release(k, now)
 
     def _shared_active(self, k):
         # mesma tecla em 2 acoes (ex: minus e tilt = espaco): so solta se nenhuma estiver ativa
-        return any(self.key(a) == k and self.active.get(a) for a in self.active)
+        return any(self.key(a) == k and on for a, on in self.active.items())
 
-    def update(self, active, now):
+    def update(self, active, now, strums=0, strum_info=0):
+        """strums = palhetadas novas desde o ultimo pacote (inclui as que se perderam);
+        strum_info = trastes na palhetada (bits 0-4), bit7 = para cima."""
         self.active = active
         for action, on in active.items():
-            self.set_action(action, on)
+            self.set_action(action, on, now)
+        # palhetada cujo pacote se perdeu: toca a palheta rapidinho
+        held = active.get("strum_up") or active.get("strum_down")
+        if strums > 0 and not held:
+            k = self.key("strum_up" if strum_info & 0x80 else "strum_down")
+            if k:
+                self.kb.tap(k, now)
         if self.emote:
             self.emote.update(active, now)
+        self.prev = dict(active)
 
     def tick(self, now):
         if self.emote:
             self.emote.tick(now)
-        due = [p for p in self.pending if p[0] <= now]
-        self.pending = [p for p in self.pending if p[0] > now]
-        for _, k in due:
-            self.kb.press(k)
+        self.kb.tick(now)
+
+    def reset(self, now):
+        if self.emote:
+            self.emote.reset(now)
+        self.kb.release_all(now)
+        self.active = {}
+        self.prev = {}
 
 
 class StrumMapper(Mapper):
@@ -237,49 +339,129 @@ class StrumMapper(Mapper):
     def __init__(self, kb, keys, grace_ms, emote=None):
         super().__init__(kb, keys, emote)
         self.grace = grace_ms / 1000.0
-        self.prev = {}
-        self.last_strum = -1.0
+        self.last_strum = -1e9
         self.armed = set()   # trastes "valendo" desde a ultima palhetada
+        self.hit = set()     # trastes ja tocados por essa palhetada (nao repete no "acorde atrasado")
 
-    def update(self, active, now):
+    def update(self, active, now, strums=0, strum_info=0):
         self.active = active
-        strum = active.get("strum_up") or active.get("strum_down")
-        prev_strum = self.prev.get("strum_up") or self.prev.get("strum_down")
-
-        if strum and not prev_strum:
+        if strums > 0:
             self.last_strum = now
+            self.hit = {f for i, f in enumerate(FRETS) if active.get(f) or strum_info & (1 << i)}
             for f in FRETS:
-                if not active.get(f):
-                    continue
                 k = self.key(f)
-                if not k:
-                    continue
-                if k in self.kb.down:           # ja segurada: solta e aperta de novo
-                    self.kb.release(k)
-                    self.pending.append((now + RETAP_GAP, k))
-                else:
-                    self.kb.press(k)
-                self.armed.add(f)
+                if k and f in self.hit:
+                    self.kb.retap(k, now)
+                    self.armed.add(f)
 
         for f in FRETS:
             k = self.key(f)
             if not k:
                 continue
-            if active.get(f) and not self.prev.get(f) and now - self.last_strum <= self.grace:
-                self.kb.press(k)    # acorde apertado um pouquinho depois da palhetada
+            if active.get(f) and not self.prev.get(f) and f not in self.armed \
+                    and f not in self.hit and now - self.last_strum <= self.grace:
+                self.kb.press(k, now)    # acorde apertado um pouquinho depois da palhetada
                 self.armed.add(f)
+                self.hit.add(f)
             if not active.get(f) and f in self.armed:
                 self.armed.discard(f)
-                self.pending = [p for p in self.pending if p[1] != k]
-                self.kb.release(k)
+                self.kb.release(k, now)
 
         for action, on in active.items():
-            if action in FRETS:
-                continue
-            self.set_action(action, on)
+            if action not in FRETS:
+                self.set_action(action, on, now)
         if self.emote:
             self.emote.update(active, now)
         self.prev = dict(active)
+
+    def reset(self, now):
+        super().reset(now)
+        self.armed.clear()
+        self.hit.clear()
+
+
+# ----------------------------------------------------------------------------
+# Pacotes
+# ----------------------------------------------------------------------------
+class Packet:
+    __slots__ = ("version", "player", "buttons", "whammy", "flags", "pitch", "roll",
+                 "seq", "strum_count", "strum_info")
+
+
+def parse(data):
+    """bytes -> Packet, ou None se nao for um pacote valido."""
+    if len(data) not in (PACKET_V1, PACKET_V2) or data[:4] != b"WGTR":
+        return None
+    p = Packet()
+    _, p.version, p.player, p.buttons, p.whammy, p.flags, p.pitch, p.roll, p.seq = HEADER.unpack_from(data)
+    if p.version >= 2 and len(data) >= PACKET_V2:
+        p.strum_count, p.strum_info = STRUM_EXT.unpack_from(data, HEADER.size)
+    else:
+        p.strum_count, p.strum_info = None, 0
+    return p
+
+
+def actions(p, cfg):
+    active = {name: bool(p.buttons & (1 << i)) for i, name in enumerate(BUTTON_BITS)}
+    if p.flags & 4:
+        # o Wii foi calibrado (1 + 2 no Wiimote): ele mesmo diz se esta inclinada
+        active["tilt"] = bool(p.flags & 2)
+    else:
+        tilt_val = p.pitch if cfg.get("tilt_axis", "pitch") == "pitch" else p.roll
+        th = cfg.get("tilt_threshold", 45)
+        active["tilt"] = tilt_val >= th if th >= 0 else tilt_val <= th
+    active["whammy"] = p.whammy >= cfg.get("whammy_threshold", 60)
+    return active
+
+
+def newer(seq, last):
+    return last is None or (((seq - last) & 0xFFFFFFFF) < 0x80000000 and seq != last)
+
+
+class Link:
+    """Acompanha os pacotes de um jogador: descarta repetidos/atrasados, conta
+    perdas e calcula quantas palhetadas aconteceram (inclusive perdidas)."""
+
+    def __init__(self):
+        self.reset()
+        self.received = self.lost = self.dupes = self.recovered = 0
+
+    def reset(self):
+        self.last_seq = None
+        self.count = None
+        self.prev_strum = False
+
+    def accept(self, p):
+        """Retorna o numero de palhetadas novas, ou None se o pacote deve ser ignorado."""
+        if not newer(p.seq, self.last_seq):
+            self.dupes += 1
+            return None
+        if self.last_seq is not None:
+            self.lost += ((p.seq - self.last_seq) & 0xFFFFFFFF) - 1
+        self.last_seq = p.seq
+        self.received += 1
+
+        strum = bool(p.buttons & ((1 << 5) | (1 << 6)))
+        edge = strum and not self.prev_strum
+        self.prev_strum = strum
+        if p.strum_count is None:          # Wii antigo (v1): so a borda
+            return 1 if edge else 0
+        if self.count is None:
+            n = 1 if edge else 0
+        else:
+            n = (p.strum_count - self.count) & 0xFF
+            if n > MAX_RECOVER:            # pulo grande (Wii reiniciou?): ressincroniza
+                n = 1 if edge else 0
+        self.count = p.strum_count
+        if n > (1 if edge else 0):
+            self.recovered += n - (1 if edge else 0)
+        return n
+
+    def summary(self):
+        total = self.received + self.lost
+        pct = 100.0 * self.lost / total if total else 0.0
+        return (f"pacotes: {self.received} recebidos, {self.lost} perdidos ({pct:.1f}%), "
+                f"{self.dupes} copias ignoradas, {self.recovered} palhetadas recuperadas")
 
 
 # ----------------------------------------------------------------------------
@@ -296,68 +478,90 @@ def load_config(path):
     return cfg
 
 
-def decode(data, cfg):
-    magic, ver, player, buttons, whammy, flags, pitch, roll, seq = PACKET.unpack(data)
-    active = {name: bool(buttons & (1 << i)) for i, name in enumerate(BUTTON_BITS)}
-    if flags & 4:
-        # o Wii foi calibrado (1 + 2 no Wiimote): ele mesmo diz se esta inclinada
-        active["tilt"] = bool(flags & 2)
-    else:
-        tilt_val = pitch if cfg.get("tilt_axis", "pitch") == "pitch" else roll
-        th = cfg.get("tilt_threshold", 45)
-        active["tilt"] = tilt_val >= th if th >= 0 else tilt_val <= th
-    active["whammy"] = whammy >= cfg.get("whammy_threshold", 60)
-    return player, seq, flags, whammy, pitch, roll, active
+def make_mapper(prof, cfg, out):
+    kb = Keyboard(out, cfg.get("min_hold_ms", 25) / 1000.0, cfg.get("retap_gap_ms", 20) / 1000.0)
+    emote = EmoteWheel(kb, prof["emote_wheel"]) if prof.get("emote_wheel") else None
+    if prof.get("mode") == "strum":
+        return StrumMapper(kb, prof["keys"], cfg.get("strum_grace_ms", 40), emote)
+    return Mapper(kb, prof["keys"], emote)
 
 
-def newer(seq, last):
-    return last is None or ((seq - last) & 0xFFFFFFFF) < 0x80000000 and seq != last
+def parse_player(v):
+    if v in (None, "", "auto", 0, "0"):
+        return None
+    n = int(v)
+    if not 1 <= n <= 4:
+        raise ValueError("jogador deve ser 1-4 ou auto")
+    return n - 1
 
 
-def main():
-    here = os.path.dirname(os.path.abspath(sys.argv[0]))
+def high_res_timer(on):
+    try:
+        winmm = ctypes.WinDLL("winmm")
+        (winmm.timeBeginPeriod if on else winmm.timeEndPeriod)(1)
+    except (OSError, AttributeError):
+        pass
+
+
+def main(argv=None):
+    here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description="WiiGuitar Link - receptor do PC")
-    ap.add_argument("wii_ip", nargs="?", help="IP mostrado na tela do Wii")
+    ap.add_argument("wii_ip", nargs="?", help="IP mostrado na tela do Wii (vazio = procura na rede)")
     ap.add_argument("-p", "--profile", default="clonehero", help="clonehero ou fortnite")
     ap.add_argument("-c", "--config", default=os.path.join(here, "config.json"))
-    ap.add_argument("--player", type=int, help="qual Wiimote usar (1-4)")
+    ap.add_argument("--player", help="qual Wiimote usar (1-4 ou auto)")
     ap.add_argument("--monitor", action="store_true", help="so mostra os valores, sem apertar teclas")
     ap.add_argument("--dry-run", action="store_true", help="mostra as teclas em vez de aperta-las")
-    args = ap.parse_args()
+    ap.add_argument("--stats", action="store_true", help="mostra perdas de pacote a cada 5 s")
+    ap.add_argument("--port", type=int, default=PC_PORT, help=argparse.SUPPRESS)
+    ap.add_argument("--wii-port", type=int, default=WII_PORT, help=argparse.SUPPRESS)
+    ap.add_argument("--duration", type=float, help=argparse.SUPPRESS)   # testes: sai sozinho
+    args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
-    wii_ip = args.wii_ip or cfg.get("wii_ip") or input("IP do Wii (aparece na TV): ")
-    wii_ip = wii_ip.strip().split(":")[0]   # aceita "192.168.0.50:4242"
     if args.profile not in cfg["profiles"]:
         sys.exit(f"Perfil '{args.profile}' nao existe. Opcoes: {', '.join(cfg['profiles'])}")
     prof = cfg["profiles"][args.profile]
-    player = (args.player or cfg.get("player", 1)) - 1
+    try:
+        player = parse_player(args.player if args.player is not None else cfg.get("player", 1))
+    except ValueError as e:
+        sys.exit(str(e))
 
-    kb = Keyboard(dry_run=args.dry_run)
-    emote = EmoteWheel(kb, prof["emote_wheel"]) if prof.get("emote_wheel") else None
-    if prof.get("mode") == "strum":
-        mapper = StrumMapper(kb, prof["keys"], cfg.get("strum_grace_ms", 40), emote)
-    else:
-        mapper = Mapper(kb, prof["keys"], emote)
+    wii_ip = (args.wii_ip or cfg.get("wii_ip") or "").strip().split(":")[0]   # aceita "IP:4242"
+    discover = wii_ip in ("", "auto")
+
+    out = PrintOutput() if args.dry_run else WinInput()
+    mapper = make_mapper(prof, cfg, out)
+    link = Link()
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("0.0.0.0", 4243))   # o Wii envia para a porta 4243
-    sock.settimeout(0.005)
-    wii = (wii_ip, PORT)
+    try:
+        sock.bind(("0.0.0.0", args.port))   # o Wii envia para a porta 4243
+    except OSError:
+        sys.exit(f"A porta {args.port} ja esta em uso. Feche o FestivalInstrumentMapper "
+                 "ou outro receptor aberto e tente de novo.")
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 16)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sock.settimeout(0.001)
+    wii = ("255.255.255.255" if discover else wii_ip, args.wii_port)
+    high_res_timer(True)
 
-    print(f"WiiGuitar Link -> Wii {wii_ip}:{PORT} | perfil '{args.profile}' | jogador {player + 1}")
+    who = "procurando o Wii na rede..." if discover else f"Wii {wii_ip}:{args.wii_port}"
+    print(f"WiiGuitar Link -> {who} | perfil '{args.profile}' | "
+          f"jogador {'auto' if player is None else player + 1}")
     if args.monitor:
         print("Modo monitor: nenhuma tecla sera apertada.")
     print("Ctrl+C para sair.\n")
 
-    last_hello = 0.0
+    last_hello = -1e9
     last_packet = None
-    last_seq = None
     connected = False
     last_monitor = ""
+    last_stats = time.monotonic()
+    start = time.monotonic()
 
     try:
-        while True:
+        while args.duration is None or time.monotonic() - start < args.duration:
             now = time.monotonic()
             if now - last_hello >= HELLO_INTERVAL:
                 try:
@@ -368,45 +572,57 @@ def main():
 
             try:
                 data, addr = sock.recvfrom(64)
-            except socket.timeout:
-                data = None
-            except ConnectionResetError:   # Windows: ICMP "porta inalcancavel"
+            except (socket.timeout, BlockingIOError, ConnectionResetError):
                 data = None
 
             now = time.monotonic()
-            if data and len(data) == PACKET.size and data[:4] == b"WGTR":
-                pl, seq, flags, whammy, pitch, roll, active = decode(data, cfg)
-                if pl == player and newer(seq, last_seq):
-                    last_seq = seq
+            p = parse(data) if data else None
+            if p and player is None and p.flags & 1:
+                player = p.player
+                print(f"Usando o jogador {player + 1} (primeiro Wiimote com guitarra).")
+            if p and p.player == player:
+                if discover:
+                    wii = (addr[0], args.wii_port)
+                    discover = False
+                    print(f"Wii encontrado em {addr[0]}")
+                strums = link.accept(p)
+                if strums is not None:
                     last_packet = now
                     if not connected:
-                        print("Conectado ao Wii!" + ("" if flags & 1 else " (guitarra nao detectada no Wiimote)"))
+                        print("Conectado ao Wii!" + ("" if p.flags & 1 else " (guitarra nao detectada no Wiimote)"))
+                        if p.version < 2:
+                            print("  (app do Wii antigo: atualize o boot.dol para recuperar palhetadas perdidas)")
                         connected = True
+                    active = actions(p, cfg)
                     if args.monitor:
                         on = " ".join(a for a, v in active.items() if v)
-                        line = f"pitch={pitch:4d} roll={roll:4d} whammy={whammy:3d} | {on}"
+                        line = f"pitch={p.pitch:4d} roll={p.roll:4d} whammy={p.whammy:3d} | {on}"
                         if line != last_monitor:
                             print(line)
                             last_monitor = line
                     else:
-                        mapper.update(active, now)
+                        mapper.update(active, now, strums, p.strum_info)
 
             if not args.monitor:
                 mapper.tick(now)
 
             if connected and last_packet and now - last_packet > RELEASE_TIMEOUT:
-                if mapper.emote:
-                    mapper.emote.reset()
-                kb.release_all()
-                mapper.pending.clear()
+                mapper.reset(now)
                 print("Sem sinal do Wii... (teclas soltas)")
                 connected = False
-                last_seq = None
+                link.reset()
+
+            if args.stats and now - last_stats >= STATS_INTERVAL:
+                print("  " + link.summary())
+                last_stats = now
     except KeyboardInterrupt:
         pass
     finally:
-        kb.release_all()
-        print("\nSaindo.")
+        mapper.reset(time.monotonic())
+        high_res_timer(False)
+        sock.close()
+        print("\n" + link.summary())
+        print("Saindo.")
 
 
 if __name__ == "__main__":

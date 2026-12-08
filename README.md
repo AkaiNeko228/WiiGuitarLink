@@ -45,6 +45,8 @@ Na pasta `pc`:
 ```
 python wiiguitar_receiver.py IP_DO_WII
 ```
+Sem o IP, o receptor procura o Wii sozinho na rede (`python wiiguitar_receiver.py`). Se não achar, passe o IP.
+Quando o PC conecta, os Wiimotes vibram rapidinho.
 No Clone Hero, em **Settings > Controls**, adicione um teclado e configure cada botão apertando na guitarra.
 
 | Guitarra | Tecla |
@@ -83,18 +85,39 @@ O Fortnite precisa estar em foco.
 
 ```
 python wiiguitar_receiver.py IP --monitor      # mostra pitch/roll/whammy/botões, sem apertar nada
-python wiiguitar_receiver.py IP --dry-run      # mostra as teclas que seriam apertadas
-python fake_wii.py                             # simula o Wii (teste com IP 127.0.0.1)
+python wiiguitar_receiver.py IP --dry-run      # mostra as teclas que seriam apertadas (com o tempo em ms)
+python wiiguitar_receiver.py IP --stats        # a cada 5 s: pacotes perdidos e palhetadas recuperadas
+python wiiguitar_receiver.py IP --player auto  # usa o primeiro Wiimote com guitarra
+python fake_wii.py --loss 0.3                  # simula o Wii perdendo 30% dos pacotes (IP 127.0.0.1)
 ```
+Ao sair (Ctrl+C) o receptor mostra o resumo da conexão. Se aparecer muita perda, aproxime o Wii do roteador ou
+troque o canal do Wi-Fi.
 
-Teclas, limites e perfis ficam em `pc/config.json`. A inclinação usa `tilt_axis` (`pitch`/`roll`) e
+### Por que uma nota às vezes não saía (corrigido)
+- **Wi-Fi perdendo pacotes**: se o pacote da palhetada se perdia, a nota sumia. Agora cada mudança vai 3 vezes,
+  o estado é reenviado a cada 25 ms e o pacote leva um **contador de palhetadas**: se uma se perder, o PC percebe
+  e toca a nota assim mesmo (com os trastes daquele momento).
+- **Repique da palheta e trastes gastos**: um contato que "pisca" por 1-5 ms soltava a nota longa no meio do
+  caminho ou contava duas palhetadas. O Wii agora filtra isso (traste só vale como solto depois de 10 ms; palheta
+  com anti-repique).
+- **Mau contato no conector da guitarra**: se a guitarra some por menos de 200 ms, o Wii mantém o estado.
+- **Toques curtos demais**: uma tecla apertada e solta no mesmo quadro do jogo podia não ser vista. Agora toda
+  tecla fica apertada pelo menos `min_hold_ms` (25) e entre soltar e apertar de novo passa `retap_gap_ms` (20).
+- **Nota fantasma**: soltar e apertar o mesmo traste logo depois da palhetada gerava uma nota a mais.
+- O timer do Windows passou a 1 ms (antes ~15 ms) e o mapper lê todos os pacotes da fila de uma vez.
+
+Teclas, limites e perfis ficam em `pc/config.json` (`min_hold_ms`, `retap_gap_ms`, `strum_grace_ms`, `player`
+pode ser `"auto"`, `wii_ip` vazio = procurar na rede). A inclinação usa `tilt_axis` (`pitch`/`roll`) e
 `tilt_threshold`; descubra os valores com `--monitor`. No mapper, os ajustes ficam em `FestivalWii/wii_network.json`.
 
 ## Protocolo
 
-UDP. O PC manda `WGHI` para o Wii na porta **4242** a cada segundo; o Wii responde para o IP do PC na porta
-**4243** com pacotes de 18 bytes (big-endian): `"WGTR"`, versão, jogador, botões (u16), whammy (u8), flags,
-pitch (s16), roll (s16), sequência (u32). Enviados quando algo muda e a cada 50 ms.
+UDP. O PC manda `WGHI` para o Wii na porta **4242** a cada segundo (ou para a rede toda, se não souber o IP); o
+Wii responde para o IP do PC na porta **4243** com pacotes de 20 bytes (big-endian): `"WGTR"`, versão (2), jogador,
+botões (u16), whammy (u8), flags, pitch (s16), roll (s16), sequência por jogador (u32), contador de palhetadas
+(u8), trastes da última palhetada (u8, bit7 = para cima). Cada mudança é enviada 3 vezes com a mesma sequência
+(o PC ignora as cópias) e o estado é reenviado a cada 25 ms. O PC e o mapper também aceitam o pacote antigo
+(versão 1, 18 bytes).
 Flags: bit0 = guitarra conectada, bit1 = inclinada, bit2 = calibrado (com bit2, o PC usa o bit1 e o whammy como
 vieram, sem os limites do `config.json`).
 
@@ -105,6 +128,16 @@ vieram, sem os limites do `config.json`).
   `build_preview.bat`) e salva quadros da tela como imagem, para ajustar o visual sem o Wii.
 - **Mapper**: .NET 8 SDK. Na pasta `fim`: `dotnet build -c Release -p:Platform=x64`. Copie `GipSyntheticEx.dll` e
   `PlasticBandToGip.dll` da [release Beta 4 do FestivalInstrumentMapper](https://github.com/InvoxiPlayGames/FestivalInstrumentMapper/releases).
+
+## Testes
+
+```
+cd pc && python -m unittest discover -s tests -v     # receptor: teclas, palhetada, perdas, emotes, UDP de verdade
+wii	estsuild_tests.bat                            # lógica do Wii (filtros, calibragem, pacote) compilada no PC
+```
+Os testes do receptor tocam centenas de notas aleatórias passando por uma rede simulada com 20-50% de perda,
+pacotes duplicados e fora de ordem, e conferem que nenhuma nota some, nenhuma sobra e nenhuma tecla fica presa.
+A lógica do Wii fica em `wii/source/logic.c` (sem libogc) justamente para poder ser testada no PC.
 
 ## Notas técnicas do Wii (IOS)
 

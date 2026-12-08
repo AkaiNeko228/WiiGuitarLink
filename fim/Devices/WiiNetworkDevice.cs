@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -17,7 +17,10 @@ namespace FestivalInstrumentMapper.Devices
     internal class WiiNetworkDevice : InstrumentMapperDevice
     {
         private const int Port = 4242;
-        private const int PacketSize = 18;
+        private const int PacketV1Size = 18;
+        private const int PacketV2Size = 20;   // + contador de palhetadas e trastes da palhetada
+        private const long StrumPulseMs = 30;  // palhetada recuperada fica apertada esse tempo
+        private const int MaxRecover = 4;
         private const long HelloIntervalMs = 1000;
         private const long SignalTimeoutMs = 500;
 
@@ -43,6 +46,9 @@ namespace FestivalInstrumentMapper.Devices
         private long _lastHello = -HelloIntervalMs;
         private long _lastPacket = -SignalTimeoutMs;
         private uint? _lastSeq;
+        private byte? _lastStrumCount;
+        private long _pulseUntil = -1;
+        private XInputButton _pulseButtons;
         private XInputGamepad _state = Neutral();
 
         private static Settings LoadSettings()
@@ -95,6 +101,8 @@ namespace FestivalInstrumentMapper.Devices
             _lastHello = -HelloIntervalMs;
             _lastPacket = -SignalTimeoutMs;
             _lastSeq = null;
+            _lastStrumCount = null;
+            _pulseUntil = -1;
             _state = Neutral();
         }
 
@@ -124,13 +132,17 @@ namespace FestivalInstrumentMapper.Devices
 
             try
             {
-                IPEndPoint? from = null;
-                byte[] data = _udp.Receive(ref from);
-                if (TryDecode(data, out var gamepad))
+                // le todos os pacotes que chegaram (senao a fila atrasa o jogo)
+                do
                 {
-                    _state = gamepad;
-                    _lastPacket = _clock.ElapsedMilliseconds;
-                }
+                    IPEndPoint? from = null;
+                    byte[] data = _udp.Receive(ref from);
+                    if (TryDecode(data, out var gamepad))
+                    {
+                        _state = gamepad;
+                        _lastPacket = _clock.ElapsedMilliseconds;
+                    }
+                } while (_udp.Available > 0);
             }
             catch (SocketException ex) when (ex.SocketErrorCode is SocketError.TimedOut or SocketError.ConnectionReset)
             {
@@ -141,9 +153,14 @@ namespace FestivalInstrumentMapper.Devices
             {
                 _state = Neutral();   // sem sinal: solta tudo
                 _lastSeq = null;
+                _lastStrumCount = null;
+                _pulseUntil = -1;
             }
 
-            MemoryMarshal.Write(buffer, in _state);
+            XInputGamepad output = _state;
+            if (_clock.ElapsedMilliseconds < _pulseUntil)
+                output.Buttons |= _pulseButtons;   // palhetada cujo pacote se perdeu na rede
+            MemoryMarshal.Write(buffer, in output);
         }
 
         private static XInputGamepad Neutral() => new() { RightThumbX = short.MinValue };
@@ -151,7 +168,7 @@ namespace FestivalInstrumentMapper.Devices
         private bool TryDecode(byte[] p, out XInputGamepad gp)
         {
             gp = Neutral();
-            if (p.Length != PacketSize || p[0] != 'W' || p[1] != 'G' || p[2] != 'T' || p[3] != 'R')
+            if ((p.Length != PacketV1Size && p.Length != PacketV2Size) || p[0] != 'W' || p[1] != 'G' || p[2] != 'T' || p[3] != 'R')
                 return false;
             if (p[5] != _settings.player - 1)
                 return false;
@@ -180,6 +197,29 @@ namespace FestivalInstrumentMapper.Devices
             if (Has(BitJoyLeft)) buttons |= XInputButton.DpadLeft;
             if (Has(BitJoyRight)) buttons |= XInputButton.DpadRight;
             gp.Buttons = buttons;
+
+            // Wii novo (v2): conta as palhetadas; se alguma se perdeu, aperta a palheta rapidinho
+            if (p.Length >= PacketV2Size && p[4] >= 2)
+            {
+                byte count = p[18], info = p[19];
+                bool strumHeld = Has(BitStrumUp) || Has(BitStrumDown);
+                if (_lastStrumCount is byte lastCount)
+                {
+                    int n = (byte)(count - lastCount);
+                    if (n > 0 && n <= MaxRecover && !strumHeld)
+                    {
+                        XInputButton pulse = (info & 0x80) != 0 ? XInputButton.DpadUp : XInputButton.DpadDown;
+                        if ((info & 1) != 0) pulse |= XInputButton.A;
+                        if ((info & 2) != 0) pulse |= XInputButton.B;
+                        if ((info & 4) != 0) pulse |= XInputButton.Y;
+                        if ((info & 8) != 0) pulse |= XInputButton.X;
+                        if ((info & 16) != 0) pulse |= XInputButton.LeftShoulder;
+                        _pulseButtons = pulse;
+                        _pulseUntil = _clock.ElapsedMilliseconds + StrumPulseMs;
+                    }
+                }
+                _lastStrumCount = count;
+            }
 
             // whammy: -32768 solto ... 32767 apertado
             gp.RightThumbX = (short)(p[8] * 65535 / 255 - 32768);
