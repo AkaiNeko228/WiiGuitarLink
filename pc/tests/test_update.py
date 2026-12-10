@@ -161,7 +161,10 @@ class UpdateTests(unittest.TestCase):
             self.skipTest("wii/boot.dol nao compilado")
         with open(path, "rb") as f:
             self.assertTrue(r.dol_looks_valid(f.read()))
-        self.assertEqual(r.dol_version(path), "1.1.1")
+        with open(os.path.join(ROOT, "wii", "meta.xml"), encoding="utf-8") as f:
+            meta = f.read()
+        version = meta.split("<version>")[1].split("</version>")[0]
+        self.assertEqual(r.dol_version(path), version)
 
     def test_cli_refuses_non_dol(self):
         png = os.path.join(ROOT, "docs", "interface.png")

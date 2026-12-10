@@ -637,6 +637,47 @@ def high_res_timer(on):
         pass
 
 
+def keep_responsive():
+    """Evita que o Windows congele ou desacelere o receptor no meio do jogo:
+    - QuickEdit: clicar na janela do console a deixa em modo de selecao, e o
+      programa trava na proxima linha que escrever (as teclas param ate
+      apertar Esc). Desligado aqui.
+    - Economia de energia (EcoQoS) do Windows 11: com o jogo em foco, o
+      receptor vira "processo de fundo" e passa a rodar devagar.
+    - Prioridade alta: sao poucos ms de CPU, mas nunca podem atrasar."""
+    if os.name != "nt":
+        return
+    try:
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetStdHandle.restype = wintypes.HANDLE
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.GetConsoleMode.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        k32.SetConsoleMode.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        k32.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        k32.SetProcessInformation.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+
+        stdin = k32.GetStdHandle(-10)
+        mode = wintypes.DWORD()
+        if k32.GetConsoleMode(stdin, ctypes.byref(mode)):
+            ENABLE_QUICK_EDIT, ENABLE_EXTENDED_FLAGS = 0x0040, 0x0080
+            k32.SetConsoleMode(stdin, (mode.value & ~ENABLE_QUICK_EDIT) | ENABLE_EXTENDED_FLAGS)
+
+        class PowerThrottling(ctypes.Structure):
+            _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG),
+                        ("StateMask", wintypes.ULONG)]
+        # EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION controlados, ambos desligados
+        pt = PowerThrottling(1, 0x1 | 0x4, 0)
+        ProcessPowerThrottling = 4
+        k32.SetProcessInformation(k32.GetCurrentProcess(), ProcessPowerThrottling,
+                                  ctypes.byref(pt), ctypes.sizeof(pt))
+
+        HIGH_PRIORITY_CLASS = 0x0080
+        k32.SetPriorityClass(k32.GetCurrentProcess(), HIGH_PRIORITY_CLASS)
+    except (OSError, AttributeError):
+        pass
+
+
 def main(argv=None):
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description="WiiGuitar Link - receptor do PC")
@@ -697,6 +738,7 @@ def main(argv=None):
         sys.exit(rc)
 
     high_res_timer(True)
+    keep_responsive()
 
     who = "procurando o Wii na rede..." if discover else f"Wii {wii_ip}:{args.wii_port}"
     print(f"WiiGuitar Link -> {who} | perfil '{args.profile}' | "

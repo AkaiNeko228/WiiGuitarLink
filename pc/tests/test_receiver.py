@@ -502,6 +502,11 @@ class EmoteTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- config e ponta a ponta
+class WindowsTests(unittest.TestCase):
+    def test_keep_responsive_runs(self):
+        r.keep_responsive()     # sem console/permissao nao pode quebrar
+
+
 class ConfigTests(unittest.TestCase):
     def test_config_file_loads(self):
         cfg = r.load_config(os.path.join(PC, "config.json"))
