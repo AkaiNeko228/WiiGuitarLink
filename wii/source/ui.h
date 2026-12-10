@@ -91,6 +91,9 @@ typedef struct {
 	uint16_t net_hist[NET_HIST];   /* perda por segundo, em milesimos (0-1000), mais antigo primeiro */
 	int net_hist_n;
 	int net_rtt_ms;                  /* ida e volta Wii<->PC (-1 = sem medida) */
+	uint32_t net_drops;              /* quedas do Wi-Fi (PC mudo por 2 s e depois voltou) */
+	uint32_t net_longest_ms;         /* maior queda */
+	int net_last_err;                /* ultimo erro do envio (0 = nenhum) */
 
 	uint32_t now_ms;
 } ui_state;

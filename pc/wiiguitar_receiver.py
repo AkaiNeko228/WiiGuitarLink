@@ -423,11 +423,15 @@ class Pinger:
         return f"latencia: {self.rtt:.0f} ms (melhor {self.best:.0f}, pior {self.worst:.0f})"
 
 
-def session_summary(seconds, strums, link, pinger):
+def session_summary(seconds, strums, link, pinger, drops=()):
     m, s = divmod(int(seconds), 60)
     rate = strums * 60.0 / seconds if seconds > 0 else 0.0
-    return (f"Sessao: {m} min {s:02d} s, {strums} palhetadas ({rate:.0f} por minuto)\n"
+    text = (f"Sessao: {m} min {s:02d} s, {strums} palhetadas ({rate:.0f} por minuto)\n"
             f"  {link.summary()}\n  {pinger.summary()}")
+    if drops:
+        text += (f"\n  quedas do Wi-Fi: {len(drops)} (maior {max(drops):.1f} s, "
+                 f"total {sum(drops):.1f} s)")
+    return text
 
 
 # ----------------------------------------------------------------------------
@@ -798,6 +802,8 @@ def main(argv=None):
 
     last_hello = -1e9
     pinger = Pinger()
+    drops = []                # duracao de cada queda, s
+    lost_at = None
     strums_total = 0
     connected_time = 0.0
     last_packet = None
@@ -845,6 +851,11 @@ def main(argv=None):
                     last_packet = now
                     if not connected:
                         print("Conectado ao Wii!" + ("" if p.flags & 1 else " (guitarra nao detectada no Wiimote)"))
+                        if lost_at is not None:
+                            gap = now - lost_at
+                            drops.append(gap)
+                            print(f"  (ficou {gap:.1f} s sem sinal; queda {len(drops)} nesta sessao)")
+                            lost_at = None
                         if p.version < 2:
                             print("  (app do Wii antigo: atualize o boot.dol para recuperar palhetadas perdidas)")
                         connected = True
@@ -863,7 +874,8 @@ def main(argv=None):
 
             if connected and last_packet and now - last_packet > RELEASE_TIMEOUT:
                 mapper.reset(now)
-                print("Sem sinal do Wii... (teclas soltas)")
+                print(f"Sem sinal do Wii... (teclas soltas) [{time.strftime('%H:%M:%S')}]")
+                lost_at = last_packet
                 connected = False
                 link.reset()
 
@@ -875,7 +887,7 @@ def main(argv=None):
     finally:
         mapper.reset(time.monotonic())
         if link.received:
-            print("\n" + session_summary(connected_time, strums_total, link, pinger))
+            print("\n" + session_summary(connected_time, strums_total, link, pinger, drops))
         high_res_timer(False)
         sock.close()
         print("\n" + link.summary())

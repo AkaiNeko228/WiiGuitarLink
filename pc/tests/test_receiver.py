@@ -357,6 +357,9 @@ class LinkTests(unittest.TestCase):
         text = r.session_summary(125, 250, link, r.Pinger())
         self.assertIn("2 min 05 s", text)
         self.assertIn("250 palhetadas (120 por minuto)", text)
+        self.assertNotIn("quedas", text)
+        text = r.session_summary(125, 250, link, r.Pinger(), [2.0, 14.5])
+        self.assertIn("quedas do Wi-Fi: 2 (maior 14.5 s, total 16.5 s)", text)
 
     def test_reset_accepts_restarted_wii(self):
         link = r.Link()

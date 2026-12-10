@@ -74,6 +74,7 @@ int main(int argc, char **argv)
 			memcpy(st.net_hist, hist, sizeof(hist));
 			st.net_hist_n = NET_HIST;
 			st.net_rtt_ms = 14;
+			st.net_drops = 2; st.net_longest_ms = 15400; st.net_last_err = -116;
 			st.tilt_on = true;
 			for (int th = 1; th < THEME_COUNT; th++) {
 				st.theme = th;

@@ -507,8 +507,11 @@ static void *input_thread(void *arg)
 	bool pc_ok = false;
 	u64 last_hello = 0, last_battery = 0;
 	char pc_ip[16] = "";
-	s32 send_ret = 0, shown_ret = 0;
+	s32 send_ret = 0, shown_ret = 0, last_err = 0;
 	u64 last_send_ok = 0;
+	bool outage = false;            /* PC sumiu (sem WGST) e ainda nao voltou */
+	u64 outage_start = 0;
+	u32 drops = 0, longest = 0;
 	u32 packets = 0, seq[4] = { 0 };   /* sequencia por jogador: o PC mede perdas */
 
 	pad_state st[4], last_sent[4];
@@ -703,6 +706,22 @@ static void *input_thread(void *arg)
 		shared.pc_ok = pc_ok;
 		strcpy(shared.pc_ip, pc_ip);
 		if (pc_ok && send_ret <= 0 && t - last_send_ok > 1000) shown_ret = send_ret;
+		if (send_ret < 0) last_err = send_ret;
+		/* queda do Wi-Fi: o PC manda WGST a cada 0,5 s; 2 s sem nada e depois volta = uma queda */
+		if (!outage && net_last_ms && t - net_last_ms > 2000) {
+			outage = true;
+			outage_start = net_last_ms;
+		} else if (outage && t - net_last_ms < 1000) {
+			outage = false;
+			u32 dur = (u32)(net_last_ms - outage_start);
+			if (dur < 120000) {            /* mais que isso: receptor fechado e aberto de novo */
+				drops++;
+				if (dur > longest) longest = dur;
+			}
+		}
+		shared.net_drops = drops;
+		shared.net_longest_ms = longest;
+		shared.net_last_err = last_err;
 		shared.send_ret = shown_ret;
 		shared.packets = packets;
 		for (int c = 0; c < 4; c++) {

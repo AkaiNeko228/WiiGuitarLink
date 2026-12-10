@@ -297,6 +297,15 @@ static void draw_painel(const ui_state *st)
 
 	text(28, 440, "HOME sair  1+2 calibrar  2 tema", 1, 0x6E6A8A);
 	text_r(612, 440, !st->calib.has ? "sem calibragem" : "calibragem ok", 1, 0x6E6A8A);
+	if (st->net_drops) {
+		if (st->net_last_err)
+			snprintf(buf, sizeof(buf), "quedas %lu (maior %lus, erro %d)", (unsigned long)st->net_drops,
+			         (unsigned long)(st->net_longest_ms / 1000), st->net_last_err);
+		else
+			snprintf(buf, sizeof(buf), "quedas %lu (maior %lus)", (unsigned long)st->net_drops,
+			         (unsigned long)(st->net_longest_ms / 1000));
+		text_c(320, 420, buf, 1, C_WAIT);
+	}
 }
 
 /* ================================================================= SOFA */
