@@ -521,7 +521,7 @@ static void draw_classic(const ui_state *st)
 
 const char *ui_theme_name(int theme)
 {
-	static const char *names[THEME_COUNT] = { "CLASSICO", "PALCO", "PAINEL", "SOFA", "RETRO" };
+	static const char *names[THEME_COUNT] = { "CLASSICO", "PALCO", "PAINEL", "SOFA", "RETRO", "CANAL" };
 	return theme >= 0 && theme < THEME_COUNT ? names[theme] : "?";
 }
 
@@ -535,6 +535,7 @@ void ui_draw(uint32_t *fb, const ui_state *st)
 	case THEME_PAINEL: draw_painel(st); break;
 	case THEME_SOFA:   draw_sofa(st); break;
 	case THEME_RETRO:  draw_retro(st); break;
+	case THEME_CANAL:  draw_canal(st); break;
 	default:           draw_classic(st); break;
 	}
 	/* nome do tema logo depois de trocar */

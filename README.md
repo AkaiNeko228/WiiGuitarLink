@@ -21,8 +21,8 @@ Aperte só o **2** para trocar o visual (versão 1.2.0). A escolha fica salva em
 | ![Clássico](docs/interface.png) | ![Palco](docs/tema_palco.png) |
 | **Painel** | **Sofá** |
 | ![Painel](docs/tema_painel.png) | ![Sofá](docs/tema_sofa.png) |
-| **Retrô** | |
-| ![Retrô](docs/tema_retro.png) | |
+| **Retrô** | **Canal** |
+| ![Retrô](docs/tema_retro.png) | ![Canal](docs/tema_canal.png) |
 
 - **Clássico**: o visual de sempre.
 - **Palco**: pista em perspectiva, as notas somem no fundo; whammy e inclinação nas laterais.
@@ -30,6 +30,7 @@ Aperte só o **2** para trocar o visual (versão 1.2.0). A escolha fica salva em
   estatísticas enquanto o receptor está aberto).
 - **Sofá**: letras grandes e alto contraste, para ler de longe.
 - **Retrô**: neon de fliperama, placar de palhetadas e palhetadas por minuto.
+- **Canal**: claro, no estilo dos menus de console dos anos 2000: cartões brancos, botões de vidro e barra cinza.
 
 Desde a 1.2.1 o Painel e o Palco também mostram a **latência** Wii → PC → Wii, e o receptor mostra um resumo da
 sessão ao fechar (tempo, palhetadas, perdas e latência). Com `--stats` o receptor mostra pacotes, perdas e latência numa linha que atualiza ao vivo.

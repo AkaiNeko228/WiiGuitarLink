@@ -68,7 +68,7 @@ int main(int argc, char **argv)
 			save(dir, "tocando");
 			/* os 4 temas (botao 2 do Wiimote), com estatisticas da rede vindas do PC */
 			static const uint16_t hist[NET_HIST] = { 0, 0, 4, 0, 12, 0, 0, 31, 6, 0, 0, 2 };
-			static const char *names[THEME_COUNT] = { "", "tema_palco", "tema_painel", "tema_sofa", "tema_retro" };
+			static const char *names[THEME_COUNT] = { "", "tema_palco", "tema_painel", "tema_sofa", "tema_retro", "tema_canal" };
 			st.net_ok = true;
 			st.net_received = 4518; st.net_lost = 37; st.net_recovered = 5;
 			memcpy(st.net_hist, hist, sizeof(hist));

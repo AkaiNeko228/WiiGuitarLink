@@ -59,7 +59,7 @@ typedef struct {
 #define APP_VERSION "1.2.1"
 
 /* temas da tela (botao 2 do Wiimote troca) */
-enum { THEME_CLASSIC = 0, THEME_PALCO, THEME_PAINEL, THEME_SOFA, THEME_RETRO, THEME_COUNT };
+enum { THEME_CLASSIC = 0, THEME_PALCO, THEME_PAINEL, THEME_SOFA, THEME_RETRO, THEME_CANAL, THEME_COUNT };
 const char *ui_theme_name(int theme);
 
 #define NET_HIST 12   /* segundos de historico da qualidade do Wi-Fi */

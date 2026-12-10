@@ -469,3 +469,165 @@ static void draw_retro(const ui_state *st)
 	for (int y = 0; y < UI_H_PX; y += 3)
 		for (int x = 0; x < UI_W; x++) FB[y * UI_W + x] = mix(FB[y * UI_W + x], 0x000000, 70);
 }
+
+/* ================================================================ CANAL
+ * Visual claro, no estilo dos menus de console dos anos 2000: fundo branco
+ * azulado com listras finas, cartoes brancos arredondados, botoes "de vidro"
+ * e uma barra cinza embaixo com botoes redondos nas pontas. */
+#define CN_BLUE    0x34BEED
+#define CN_BLUE_DK 0x1C8FBF
+#define CN_INK     0x3A4650
+#define CN_INK2    0x7C8B96
+#define CN_LINE    0xC9D6DE
+#define CN_SHADOW  0xCBD7DF
+#define CN_CARD_Y  72
+#define CN_CARD_H  262
+#define CN_FRET_Y  (CN_CARD_Y + CN_CARD_H - 44)
+#define CN_SPEED   0.18f    /* px por ms subindo */
+
+static int cn_lane_x(int l) { return 184 + l * 68; }
+
+/* cartao branco com sombra suave */
+static void cn_card(int x, int y, int w, int h, int r, int border, uint32_t bc)
+{
+	rrect(x + 2, y + 4, w, h, r, CN_SHADOW);
+	if (border) rrect_border(x, y, w, h, r, border, bc, 0xFFFFFF);
+	else rrect(x, y, w, h, r, 0xFFFFFF);
+}
+
+/* capsula vertical com nivel (0..256) */
+static void cn_capsule(int x, int y, int w, int h, int lvl, uint32_t c)
+{
+	rrect_border(x, y, w, h, w / 2, 2, CN_LINE, 0xEEF3F6);
+	int fh = (h - 6) * lvl / 256;
+	if (fh > w - 6) {
+		rrect(x + 3, y + h - 3 - fh, w - 6, fh, (w - 6) / 2, c);
+		rect(x + 6, y + h - fh + 2, 3, fh > 20 ? fh - 14 : 2, mix(c, 0xFFFFFF, 140));
+	}
+}
+
+/* botao redondo "de vidro" da barra de baixo */
+static void cn_round_button(int cx, int cy, const char *s)
+{
+	circle(cx + 1, cy + 3, 31, CN_SHADOW);
+	circle(cx, cy, 31, CN_LINE);
+	circle(cx, cy, 28, 0xFFFFFF);
+	ring_a(cx, cy, 22, 28, CN_BLUE, 60, true);
+	text_c(cx, cy - 8, s, 1, CN_BLUE_DK);
+}
+
+static void draw_canal(const ui_state *st)
+{
+	char buf[64];
+	uint32_t now = st->now_ms;
+
+	/* fundo com listras finas */
+	for (int y = 0; y < UI_H_PX; y++) {
+		uint32_t c = mix(0xFAFCFD, 0xDDE8EF, y * 256 / UI_H_PX);
+		if (y % 4 == 0) c = mix(c, 0xFFFFFF, 120);
+		for (int x = 0; x < UI_W; x++) FB[y * UI_W + x] = c;
+	}
+
+	/* cabecalho */
+	cn_card(20, 12, 600, 46, 23, 0, 0);
+	text(44, 19, "WiiGuitar Link", 2, CN_INK);
+	text(280, 31, "v" APP_VERSION, 1, CN_INK2);
+	const char *pcs = st->pc_ok ? (st->send_ret > 0 ? "PC conectado" : "erro no envio") : "aguardando PC";
+	uint32_t pcc = st->pc_ok ? (st->send_ret > 0 ? CN_BLUE : C_BAD) : 0xB3C0C9;
+	int pw = text_w(pcs, 1) + 36;
+	rrect(606 - pw, 21, pw, 28, 14, pcc);
+	circle(606 - pw + 14, 35, 4, 0xFFFFFF);
+	text(606 - pw + 24, 27, pcs, 1, 0xFFFFFF);
+
+	/* cartao principal */
+	cn_card(20, CN_CARD_Y, 600, CN_CARD_H, 18, 3, CN_BLUE);
+
+	if (!has_guitar(st)) {
+		text_c(320, CN_CARD_Y + 96, no_guitar_text(st), 2, CN_INK);
+		snprintf(buf, sizeof(buf), "IP do Wii: %s", st->wii_ip);
+		text_c(320, CN_CARD_Y + 140, buf, 1, CN_INK2);
+	} else {
+		/* trilhas */
+		for (int l = 0; l < 5; l++)
+			rrect(cn_lane_x(l) - 26, CN_CARD_Y + 14, 52, CN_FRET_Y - CN_CARD_Y - 14, 14, 0xF0F5F8);
+		/* notas subindo */
+		int top = CN_CARD_Y + 18;
+		for (int k = 0; k < nnotes; k++) {
+			const note_t *n = &notes[k];
+			int cx = cn_lane_x(n->lane);
+			int head = CN_FRET_Y - (int)((now - n->start) * CN_SPEED);
+			int tail = CN_FRET_Y - (int)((now - (n->open ? now : n->end)) * CN_SPEED);
+			if (tail < top) continue;
+			int a = head < top ? top : head;
+			if (tail - a > 4) rrect(cx - 6, a, 12, tail - a, 6, mix(LANE[n->lane], 0xFFFFFF, 150));
+			if (head >= top) {
+				rrect(cx - 22, head - 9, 44, 18, 9, mix(LANE[n->lane], 0x000000, 40));
+				rrect(cx - 20, head - 8, 40, 15, 8, LANE[n->lane]);
+				rect(cx - 12, head - 6, 24, 3, mix(LANE[n->lane], 0xFFFFFF, 150));
+			}
+		}
+		/* trastes de vidro */
+		for (int l = 0; l < 5; l++) {
+			int cx = cn_lane_x(l);
+			bool on = st->buttons & (1 << l);
+			uint32_t age = now - flash_at[l];
+			circle(cx + 1, CN_FRET_Y + 3, 27, CN_SHADOW);
+			circle(cx, CN_FRET_Y, 27, mix(LANE[l], 0x000000, 50));
+			circle(cx, CN_FRET_Y, 24, on ? LANE[l] : mix(LANE[l], 0xFFFFFF, 175));
+			ring_a(cx, CN_FRET_Y, 15, 22, 0xFFFFFF, on ? 90 : 140, true);
+			circle(cx - 8, CN_FRET_Y - 10, 5, 0xFFFFFF);
+			if (flash_at[l] && age < 220) {
+				int r = 29 + (int)(age * 0.10f);
+				ring_a(cx, CN_FRET_Y, r, r + 3, LANE[l], 220 - (int)(age * 220 / 220), false);
+			}
+		}
+
+		/* esquerda: palheta e whammy */
+		text(40, CN_CARD_Y + 16, "palheta", 1, CN_INK2);
+		bool up = st->buttons & (1 << UB_STRUM_UP), dn = st->buttons & (1 << UB_STRUM_DOWN);
+		rrect_border(40, CN_CARD_Y + 38, 44, 30, 10, 2, up ? CN_BLUE_DK : CN_LINE, up ? CN_BLUE : 0xF4F8FA);
+		tri(62, CN_CARD_Y + 53, 11, true, up ? 0xFFFFFF : CN_INK2);
+		rrect_border(90, CN_CARD_Y + 38, 44, 30, 10, 2, dn ? CN_BLUE_DK : CN_LINE, dn ? CN_BLUE : 0xF4F8FA);
+		tri(112, CN_CARD_Y + 53, 11, false, dn ? 0xFFFFFF : CN_INK2);
+		snprintf(buf, sizeof(buf), "whammy %d%%", st->whammy * 100 / 255);
+		text(40, CN_CARD_Y + 86, buf, 1, CN_INK2);
+		cn_capsule(40, CN_CARD_Y + 108, 28, 128, st->whammy * 256 / 255, 0xA77BF3);
+
+		/* direita: inclinacao */
+		text_r(602, CN_CARD_Y + 16, "inclinacao", 1, CN_INK2);
+		cn_capsule(574, CN_CARD_Y + 38, 28, 170, tilt_level(st), CN_BLUE);
+		text_r(602, CN_CARD_Y + 220, st->tilt_on ? "OVERDRIVE!" : "incline", 1,
+		       st->tilt_on ? CN_BLUE_DK : CN_INK2);
+	}
+
+	/* jogadores, como quadros de canal */
+	for (int i = 0; i < 4; i++) {
+		const ui_player *p = &st->players[i];
+		int x = 20 + i * 153, y = 346;
+		bool sel = i == st->sel && p->present;
+		cn_card(x, y, 141, 62, 14, sel ? 3 : 2, sel ? CN_BLUE : CN_LINE);
+		snprintf(buf, sizeof(buf), "P%d", i + 1);
+		text(x + 14, y + 10, buf, 2, p->present ? CN_INK : 0xC3CDD4);
+		if (!p->present) {
+			text(x + 54, y + 22, "aperte 1+2", 1, 0xB3C0C9);
+			continue;
+		}
+		text(x + 58, y + 12, p->guitar ? "guitarra" : "wiimote", 1, p->guitar ? CN_BLUE_DK : CN_INK2);
+		int pct = p->battery < 0 ? 0 : p->battery;
+		uint32_t bc = pct > 50 ? C_OK : (pct > 20 ? C_WAIT : C_BAD);
+		rrect(x + 58, y + 36, 68, 8, 4, 0xE6EDF1);
+		if (pct > 5) rrect(x + 58, y + 36, 68 * pct / 100, 8, 4, bc);
+	}
+
+	/* barra de baixo com botoes redondos */
+	for (int y = 424; y < UI_H_PX; y++) {
+		uint32_t c = y == 424 ? 0xFFFFFF : mix(0xD9E1E6, 0xBCC8D0, (y - 424) * 256 / (UI_H_PX - 424));
+		for (int x = 0; x < UI_W; x++) FB[y * UI_W + x] = c;
+	}
+	cn_round_button(58, 452, "HOME");
+	cn_round_button(582, 452, "2");
+	text_c(582, 462, "tema", 1, CN_INK2);
+	net_summary(st, buf, sizeof(buf));
+	text_c(320, 436, "1+2 calibrar", 1, CN_INK);
+	text_c(320, 456, buf, 1, CN_INK2);
+}
