@@ -55,6 +55,9 @@ static void net_summary(const ui_state *st, char *buf, int len)
 	int pm = net_loss_permille(st);
 	if (!st->net_ok || pm < 0)
 		snprintf(buf, len, "pacotes %lu", (unsigned long)st->packets);
+	else if (st->net_rtt_ms >= 0)
+		snprintf(buf, len, "perda %d,%d%%  %d ms  %lu recup.", pm / 10, pm % 10,
+		         st->net_rtt_ms, (unsigned long)st->net_recovered);
 	else
 		snprintf(buf, len, "perda %d,%d%%  %lu recuperadas", pm / 10, pm % 10,
 		         (unsigned long)st->net_recovered);
@@ -210,7 +213,7 @@ static void draw_palco(const ui_state *st)
 /* =============================================================== PAINEL */
 static void draw_painel(const ui_state *st)
 {
-	char buf[64];
+	char buf[96];
 	fill(0x0F0D18);
 	text(28, 20, "WIIGUITAR LINK", 2, C_TEXT);
 	text_r(612, 32, "v" APP_VERSION, 1, C_DIM);
@@ -280,7 +283,11 @@ static void draw_painel(const ui_state *st)
 		uint32_t c = l < 20 ? C_OK : (l < 100 ? C_WAIT : C_BAD);
 		rect(x, 330 + 40 - h, bw, h, c);
 	}
-	if (st->net_ok)
+	if (st->net_ok && st->net_rtt_ms >= 0)
+		snprintf(buf, sizeof(buf), "pacotes %lu   perdidos %d,%d%%   latencia %d ms   recuperadas %lu",
+		         (unsigned long)st->net_received, pm < 0 ? 0 : pm / 10, pm < 0 ? 0 : pm % 10,
+		         st->net_rtt_ms, (unsigned long)st->net_recovered);
+	else if (st->net_ok)
 		snprintf(buf, sizeof(buf), "pacotes %lu   perdidos %d,%d%%   palhetadas recuperadas %lu",
 		         (unsigned long)st->net_received, pm < 0 ? 0 : pm / 10, pm < 0 ? 0 : pm % 10,
 		         (unsigned long)st->net_recovered);

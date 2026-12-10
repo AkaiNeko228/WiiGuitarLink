@@ -279,9 +279,11 @@ static u64 net_last_ms;
 
 static u32 rd32(const u8 *b) { return ((u32)b[0] << 24) | ((u32)b[1] << 16) | ((u32)b[2] << 8) | b[3]; }
 
-static void net_stats_packet(const u8 *b, u64 t)
+static void net_stats_packet(const u8 *b, int n, u64 t)
 {
 	u32 recv = rd32(b + 4), lost = rd32(b + 8), rec = rd32(b + 12);
+	int rtt = n >= 20 ? (int)rd32(b + 16) : -1;
+	if (rtt > 9999) rtt = 9999;
 	LWP_MutexLock(lock);
 	if (net_have_prev && recv >= net_prev_recv && lost >= net_prev_lost) {
 		u32 dr = recv - net_prev_recv, dl = lost - net_prev_lost;
@@ -300,6 +302,7 @@ static void net_stats_packet(const u8 *b, u64 t)
 	shared.net_received = recv;
 	shared.net_lost = lost;
 	shared.net_recovered = rec;
+	shared.net_rtt_ms = rtt;
 	shared.net_ok = true;
 	net_last_ms = t;
 	LWP_MutexUnlock(lock);
@@ -504,7 +507,8 @@ static void *input_thread(void *arg)
 	bool pc_ok = false;
 	u64 last_hello = 0, last_battery = 0;
 	char pc_ip[16] = "";
-	s32 send_ret = 0;
+	s32 send_ret = 0, shown_ret = 0;
+	u64 last_send_ok = 0;
 	u32 packets = 0, seq[4] = { 0 };   /* sequencia por jogador: o PC mede perdas */
 
 	pad_state st[4], last_sent[4];
@@ -531,8 +535,22 @@ static void *input_thread(void *arg)
 			socklen_t fl = sizeof(from);
 			s32 n = net_recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *)&from, &fl);
 			if (n <= 0) break;
-			if (n == 16 && memcmp(buf, "WGST", 4) == 0) {
-				net_stats_packet(buf, now_ms());
+			if ((n == 16 || n == 20) && memcmp(buf, "WGST", 4) == 0) {
+				net_stats_packet(buf, n, now_ms());
+				if (pc_ok && from.sin_addr.s_addr == pc.sin_addr.s_addr) last_hello = now_ms();
+				continue;
+			}
+			if (n == 8 && memcmp(buf, "WGPI", 4) == 0) {   /* ping do PC: responde na hora */
+				struct sockaddr_in to;
+				memset(&to, 0, sizeof(to));
+				to.sin_len = 8;
+				to.sin_family = AF_INET;
+				to.sin_port = htons(PC_PORT);
+				to.sin_addr = from.sin_addr;
+				u8 pong[8];
+				memcpy(pong, "WGPO", 4);
+				memcpy(pong + 4, buf + 4, 4);
+				net_sendto(sock, pong, 8, 0, (struct sockaddr *)&to, 8);
 				continue;
 			}
 			upd_offer o;
@@ -656,6 +674,8 @@ static void *input_thread(void *arg)
 				build_packet(last_pkt[c], c, &out, &filt[c], seq[c]);
 				send_ret = net_sendto(sock, last_pkt[c], PACKET_SIZE, 0, (struct sockaddr *)&pc, 8);
 				if (send_ret > 0) {
+					last_send_ok = t;
+					shown_ret = send_ret;
 					packets++;
 					seq[c]++;
 					/* so considera enviado se deu certo: senao tenta de novo na proxima volta */
@@ -682,7 +702,8 @@ static void *input_thread(void *arg)
 		LWP_MutexLock(lock);
 		shared.pc_ok = pc_ok;
 		strcpy(shared.pc_ip, pc_ip);
-		shared.send_ret = send_ret;
+		if (pc_ok && send_ret <= 0 && t - last_send_ok > 1000) shown_ret = send_ret;
+		shared.send_ret = shown_ret;
 		shared.packets = packets;
 		for (int c = 0; c < 4; c++) {
 			shared.players[c].present = present[c];

@@ -56,7 +56,7 @@ typedef struct {
 	char msg[48];       /* erro, ou aviso de sucesso */
 } ui_update;
 
-#define APP_VERSION "1.2.0"
+#define APP_VERSION "1.2.1"
 
 /* temas da tela (botao 2 do Wiimote troca) */
 enum { THEME_CLASSIC = 0, THEME_PALCO, THEME_PAINEL, THEME_SOFA, THEME_RETRO, THEME_COUNT };
@@ -90,6 +90,7 @@ typedef struct {
 	uint32_t net_received, net_lost, net_recovered;
 	uint16_t net_hist[NET_HIST];   /* perda por segundo, em milesimos (0-1000), mais antigo primeiro */
 	int net_hist_n;
+	int net_rtt_ms;                  /* ida e volta Wii<->PC (-1 = sem medida) */
 
 	uint32_t now_ms;
 } ui_state;

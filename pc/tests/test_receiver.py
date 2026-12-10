@@ -321,9 +321,42 @@ class LinkTests(unittest.TestCase):
         link.accept(pkt(1, count=0))
         link.accept(pkt(4, 0, count=1, info=G))
         data = link.stats_packet()
-        self.assertEqual(len(data), 16)
+        self.assertEqual(len(data), 20)
         self.assertEqual(data[:4], b"WGST")
-        self.assertEqual(struct.unpack(">III", data[4:]), (2, 2, 1))
+        self.assertEqual(struct.unpack(">IIII", data[4:]), (2, 2, 1, 0xFFFFFFFF))
+        self.assertEqual(struct.unpack(">I", link.stats_packet(12.6)[16:])[0], 13)
+        self.assertEqual(struct.unpack(">I", link.stats_packet(123456)[16:])[0], 9999)
+
+    def test_pinger_measures_round_trip(self):
+        pg = r.Pinger()
+        self.assertIn("sem resposta", pg.summary())
+        ping = pg.make(10.0)
+        self.assertEqual(ping[:4], b"WGPI")
+        self.assertEqual(len(ping), 8)
+        self.assertAlmostEqual(pg.reply(b"WGPO" + ping[4:], 10.012), 12.0, places=3)
+        self.assertIsNone(pg.reply(b"WGPO" + ping[4:], 10.02))      # resposta repetida
+        self.assertIsNone(pg.reply(b"WGPOxx", 10.02))              # tamanho errado
+        p2 = pg.make(11.0)
+        pg.reply(b"WGPO" + p2[4:], 11.030)
+        self.assertAlmostEqual(pg.rtt, 12 * 0.7 + 30 * 0.3, places=3)
+        self.assertAlmostEqual(pg.best, 12.0, places=3)
+        self.assertAlmostEqual(pg.worst, 30.0, places=3)
+        self.assertIn("latencia", pg.summary())
+
+    def test_pinger_forgets_old_pings(self):
+        pg = r.Pinger()
+        first = pg.make(0.0)
+        for i in range(20):
+            pg.make(i + 1.0)
+        self.assertLessEqual(len(pg.sent), r.Pinger.KEEP)
+        self.assertIsNone(pg.reply(b"WGPO" + first[4:], 30.0))
+
+    def test_session_summary(self):
+        link = r.Link()
+        link.accept(pkt(1, count=0))
+        text = r.session_summary(125, 250, link, r.Pinger())
+        self.assertIn("2 min 05 s", text)
+        self.assertIn("250 palhetadas (120 por minuto)", text)
 
     def test_reset_accepts_restarted_wii(self):
         link = r.Link()
@@ -562,11 +595,14 @@ class EndToEndTests(unittest.TestCase):
             out, _ = proc.communicate(timeout=10)
             wii.settimeout(0.2)
             stats = []
+            pings = 0
             try:
                 while True:
                     d, _ = wii.recvfrom(64)
                     if d[:4] == b"WGST":
                         stats.append(struct.unpack(">III", d[4:16]))
+                    elif d[:4] == b"WGPI":
+                        pings += 1
             except socket.timeout:
                 pass
         finally:
@@ -580,6 +616,8 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("perdidos", out)
         self.assertTrue(stats, "o receptor nao mandou WGST")
         self.assertGreater(stats[-1][0], 0)
+        self.assertGreater(pings, 0)
+        self.assertIn("Sessao:", out)
 
     def test_port_in_use_message(self):
         blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

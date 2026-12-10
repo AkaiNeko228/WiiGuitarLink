@@ -26,7 +26,7 @@ import zlib
 
 WII_PORT = 4242
 PC_PORT = 4243
-HELLO_INTERVAL = 1.0      # s entre "WGHI" para o Wii
+HELLO_INTERVAL = 0.5      # s entre "WGHI" (e o ping) para o Wii
 RELEASE_TIMEOUT = 0.5     # s sem pacotes -> solta todas as teclas
 MAX_RECOVER = 4           # palhetadas perdidas recuperadas de uma vez (mais que isso = ressincroniza)
 STATS_INTERVAL = 5.0
@@ -383,6 +383,53 @@ class StrumMapper(Mapper):
         self.hit.clear()
 
 
+class Pinger:
+    """Mede a ida e volta PC -> Wii -> PC: manda 'WGPI' + token, o Wii devolve 'WGPO' + token."""
+
+    KEEP = 8
+
+    def __init__(self):
+        self.token = 0
+        self.sent = {}
+        self.rtt = None       # media suavizada, ms
+        self.last = None
+        self.best = None
+        self.worst = None
+
+    def make(self, now):
+        self.token = (self.token + 1) & 0xFFFFFFFF
+        self.sent[self.token] = now
+        while len(self.sent) > self.KEEP:
+            del self.sent[min(self.sent, key=self.sent.get)]
+        return b"WGPI" + struct.pack(">I", self.token)
+
+    def reply(self, data, now):
+        """Trata um 'WGPO'; retorna a latencia em ms, ou None se nao for resposta valida."""
+        if len(data) != 8 or data[:4] != b"WGPO":
+            return None
+        t = self.sent.pop(struct.unpack(">I", data[4:])[0], None)
+        if t is None:
+            return None
+        ms = (now - t) * 1000.0
+        self.last = ms
+        self.rtt = ms if self.rtt is None else self.rtt * 0.7 + ms * 0.3
+        self.best = ms if self.best is None else min(self.best, ms)
+        self.worst = ms if self.worst is None else max(self.worst, ms)
+        return ms
+
+    def summary(self):
+        if self.rtt is None:
+            return "latencia: sem resposta do Wii (app do Wii antes da 1.2.1?)"
+        return f"latencia: {self.rtt:.0f} ms (melhor {self.best:.0f}, pior {self.worst:.0f})"
+
+
+def session_summary(seconds, strums, link, pinger):
+    m, s = divmod(int(seconds), 60)
+    rate = strums * 60.0 / seconds if seconds > 0 else 0.0
+    return (f"Sessao: {m} min {s:02d} s, {strums} palhetadas ({rate:.0f} por minuto)\n"
+            f"  {link.summary()}\n  {pinger.summary()}")
+
+
 # ----------------------------------------------------------------------------
 # Pacotes
 # ----------------------------------------------------------------------------
@@ -460,10 +507,12 @@ class Link:
             self.recovered += n - (1 if edge else 0)
         return n
 
-    def stats_packet(self):
-        """'WGST' + recebidos, perdidos, recuperados (u32 big-endian): o Wii mostra a qualidade da rede."""
+    def stats_packet(self, rtt_ms=None):
+        """'WGST' + recebidos, perdidos, recuperados e latencia em ms (u32 big-endian):
+        o Wii mostra a qualidade da rede. Sem latencia medida vai 0xFFFFFFFF."""
         m = 0xFFFFFFFF
-        return b"WGST" + struct.pack(">III", self.received & m, self.lost & m, self.recovered & m)
+        rtt = m if rtt_ms is None else min(int(round(rtt_ms)), 9999)
+        return b"WGST" + struct.pack(">IIII", self.received & m, self.lost & m, self.recovered & m, rtt)
 
     def summary(self):
         total = self.received + self.lost
@@ -748,6 +797,9 @@ def main(argv=None):
     print("Ctrl+C para sair.\n")
 
     last_hello = -1e9
+    pinger = Pinger()
+    strums_total = 0
+    connected_time = 0.0
     last_packet = None
     connected = False
     last_monitor = ""
@@ -761,7 +813,8 @@ def main(argv=None):
                 try:
                     sock.sendto(b"WGHI", wii)
                     if connected:
-                        sock.sendto(link.stats_packet(), wii)
+                        sock.sendto(pinger.make(now), wii)
+                        sock.sendto(link.stats_packet(pinger.rtt), wii)
                 except OSError as e:
                     print(f"Erro ao enviar para o Wii: {e}")
                 last_hello = now
@@ -772,6 +825,9 @@ def main(argv=None):
                 data = None
 
             now = time.monotonic()
+            if data and data[:4] == b"WGPO":
+                pinger.reply(data, now)
+                data = None
             p = parse(data) if data else None
             if p and player is None and p.flags & 1:
                 player = p.player
@@ -783,6 +839,9 @@ def main(argv=None):
                     print(f"Wii encontrado em {addr[0]}")
                 strums = link.accept(p)
                 if strums is not None:
+                    if last_packet is not None and connected:
+                        connected_time += now - last_packet
+                    strums_total += strums
                     last_packet = now
                     if not connected:
                         print("Conectado ao Wii!" + ("" if p.flags & 1 else " (guitarra nao detectada no Wiimote)"))
@@ -809,12 +868,14 @@ def main(argv=None):
                 link.reset()
 
             if args.stats and now - last_stats >= STATS_INTERVAL:
-                print("  " + link.summary())
+                print("  " + link.summary() + " | " + pinger.summary())
                 last_stats = now
     except KeyboardInterrupt:
         pass
     finally:
         mapper.reset(time.monotonic())
+        if link.received:
+            print("\n" + session_summary(connected_time, strums_total, link, pinger))
         high_res_timer(False)
         sock.close()
         print("\n" + link.summary())

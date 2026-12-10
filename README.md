@@ -31,6 +31,9 @@ Aperte só o **2** para trocar o visual (versão 1.2.0). A escolha fica salva em
 - **Sofá**: letras grandes e alto contraste, para ler de longe.
 - **Retrô**: neon de fliperama, placar de palhetadas e palhetadas por minuto.
 
+Desde a 1.2.1 o Painel e o Palco também mostram a **latência** Wii → PC → Wii, e o receptor mostra um resumo da
+sessão ao fechar (tempo, palhetadas, perdas e latência). Com `--stats` a latência aparece a cada 5 s.
+
 A calibragem e a atualização sempre usam o visual clássico.
 
 ### Calibragem (1 + 2 no Wiimote)
@@ -156,8 +159,10 @@ botões (u16), whammy (u8), flags, pitch (s16), roll (s16), sequência por jogad
 (u8), trastes da última palhetada (u8, bit7 = para cima). Cada mudança é enviada 3 vezes com a mesma sequência
 (o PC ignora as cópias) e o estado é reenviado a cada 25 ms. O PC e o mapper também aceitam o pacote antigo
 (versão 1, 18 bytes).
-Estatísticas: enquanto recebe, o PC manda a cada segundo para a porta 4242 `"WGST"` + recebidos, perdidos e
-palhetadas recuperadas (u32 cada); o tema Painel usa isso para mostrar a qualidade do Wi-Fi.
+Estatísticas: enquanto recebe, o PC manda a cada meio segundo para a porta 4242 `"WGST"` + recebidos, perdidos,
+palhetadas recuperadas e latência em ms (u32 cada; `0xFFFFFFFF` = ainda sem medida). O Wii 1.2.0 aceitava só os
+16 primeiros bytes. Latência: o PC manda `"WGPI"` + token (u32) e o Wii devolve `"WGPO"` + o mesmo token na
+porta 4243. O `WGST` também conta como sinal de vida do PC.
 Flags: bit0 = guitarra conectada, bit1 = inclinada, bit2 = calibrado (com bit2, o PC usa o bit1 e o whammy como
 vieram, sem os limites do `config.json`).
 
