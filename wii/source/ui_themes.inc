@@ -285,11 +285,11 @@ static void draw_painel(const ui_state *st)
 	}
 	if (st->net_ok && st->net_rtt_ms >= 0)
 		snprintf(buf, sizeof(buf), "pacotes %lu   perdidos %d,%d%%   latencia %d ms   recuperadas %lu",
-		         (unsigned long)st->net_received, pm < 0 ? 0 : pm / 10, pm < 0 ? 0 : pm % 10,
+		         (unsigned long)st->packets, pm < 0 ? 0 : pm / 10, pm < 0 ? 0 : pm % 10,
 		         st->net_rtt_ms, (unsigned long)st->net_recovered);
 	else if (st->net_ok)
 		snprintf(buf, sizeof(buf), "pacotes %lu   perdidos %d,%d%%   palhetadas recuperadas %lu",
-		         (unsigned long)st->net_received, pm < 0 ? 0 : pm / 10, pm < 0 ? 0 : pm % 10,
+		         (unsigned long)st->packets, pm < 0 ? 0 : pm / 10, pm < 0 ? 0 : pm % 10,
 		         (unsigned long)st->net_recovered);
 	else
 		snprintf(buf, sizeof(buf), "o receptor 1.2 do PC manda esses numeros");

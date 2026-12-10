@@ -32,7 +32,7 @@ Aperte só o **2** para trocar o visual (versão 1.2.0). A escolha fica salva em
 - **Retrô**: neon de fliperama, placar de palhetadas e palhetadas por minuto.
 
 Desde a 1.2.1 o Painel e o Palco também mostram a **latência** Wii → PC → Wii, e o receptor mostra um resumo da
-sessão ao fechar (tempo, palhetadas, perdas e latência). Com `--stats` a latência aparece a cada 5 s.
+sessão ao fechar (tempo, palhetadas, perdas e latência). Com `--stats` o receptor mostra pacotes, perdas e latência numa linha que atualiza ao vivo.
 
 A calibragem e a atualização sempre usam o visual clássico.
 

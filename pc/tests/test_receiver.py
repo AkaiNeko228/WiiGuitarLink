@@ -343,6 +343,14 @@ class LinkTests(unittest.TestCase):
         self.assertAlmostEqual(pg.worst, 30.0, places=3)
         self.assertIn("latencia", pg.summary())
 
+    def test_live_line(self):
+        link = r.Link()
+        link.accept(pkt(1, count=0))
+        link.accept(pkt(3, count=0))
+        self.assertEqual(link.live(None, 0),
+                         "pacotes 2  perdidos 1 (33.3%)  recuperadas 0  latencia -- ms  quedas 0")
+        self.assertIn("latencia 21 ms  quedas 2", link.live(20.6, 2))
+
     def test_pinger_forgets_old_pings(self):
         pg = r.Pinger()
         first = pg.make(0.0)

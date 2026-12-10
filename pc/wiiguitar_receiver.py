@@ -9,7 +9,7 @@ Uso:
     python wiiguitar_receiver.py 192.168.0.50                  (perfil clonehero)
     python wiiguitar_receiver.py 192.168.0.50 -p fortnite
     python wiiguitar_receiver.py 192.168.0.50 --monitor        (so mostra, nao aperta teclas)
-    python wiiguitar_receiver.py 192.168.0.50 --stats          (mostra perdas de pacote a cada 5 s)
+    python wiiguitar_receiver.py 192.168.0.50 --stats          (pacotes, perdas e latencia ao vivo)
     python wiiguitar_receiver.py 192.168.0.50 --update         (instala o boot.dol novo no Wii pela rede)
 
 Sem dependencias: so Python 3 do Windows.
@@ -29,7 +29,7 @@ PC_PORT = 4243
 HELLO_INTERVAL = 0.5      # s entre "WGHI" (e o ping) para o Wii
 RELEASE_TIMEOUT = 0.5     # s sem pacotes -> solta todas as teclas
 MAX_RECOVER = 4           # palhetadas perdidas recuperadas de uma vez (mais que isso = ressincroniza)
-STATS_INTERVAL = 5.0
+STATS_INTERVAL = 0.1      # s entre atualizacoes da linha ao vivo do --stats
 UPD_PORT = 4244           # TCP: o Wii conecta aqui para baixar a atualizacao
 
 BUTTON_BITS = [
@@ -518,6 +518,14 @@ class Link:
         rtt = m if rtt_ms is None else min(int(round(rtt_ms)), 9999)
         return b"WGST" + struct.pack(">IIII", self.received & m, self.lost & m, self.recovered & m, rtt)
 
+    def live(self, rtt_ms=None, drops=0):
+        """Linha curta para o --stats ao vivo."""
+        total = self.received + self.lost
+        pct = 100.0 * self.lost / total if total else 0.0
+        rtt = "--" if rtt_ms is None else f"{rtt_ms:.0f}"
+        return (f"pacotes {self.received}  perdidos {self.lost} ({pct:.1f}%)  "
+                f"recuperadas {self.recovered}  latencia {rtt} ms  quedas {drops}")
+
     def summary(self):
         total = self.received + self.lost
         pct = 100.0 * self.lost / total if total else 0.0
@@ -740,7 +748,7 @@ def main(argv=None):
     ap.add_argument("--player", help="qual Wiimote usar (1-4 ou auto)")
     ap.add_argument("--monitor", action="store_true", help="so mostra os valores, sem apertar teclas")
     ap.add_argument("--dry-run", action="store_true", help="mostra as teclas em vez de aperta-las")
-    ap.add_argument("--stats", action="store_true", help="mostra perdas de pacote a cada 5 s")
+    ap.add_argument("--stats", action="store_true", help="mostra pacotes, perdas e latencia ao vivo")
     ap.add_argument("--port", type=int, default=PC_PORT, help=argparse.SUPPRESS)
     ap.add_argument("--wii-port", type=int, default=WII_PORT, help=argparse.SUPPRESS)
     ap.add_argument("--update", nargs="?", const="", metavar="BOOT.DOL",
@@ -800,6 +808,14 @@ def main(argv=None):
         print("Modo monitor: nenhuma tecla sera apertada.")
     print("Ctrl+C para sair.\n")
 
+    live = [False]            # a linha ao vivo do --stats esta na tela?
+
+    def say(*a, **k):
+        if live[0]:
+            sys.stdout.write("\n")
+            live[0] = False
+        print(*a, **k)
+
     last_hello = -1e9
     pinger = Pinger()
     drops = []                # duracao de cada queda, s
@@ -822,7 +838,7 @@ def main(argv=None):
                         sock.sendto(pinger.make(now), wii)
                         sock.sendto(link.stats_packet(pinger.rtt), wii)
                 except OSError as e:
-                    print(f"Erro ao enviar para o Wii: {e}")
+                    say(f"Erro ao enviar para o Wii: {e}")
                 last_hello = now
 
             try:
@@ -837,12 +853,12 @@ def main(argv=None):
             p = parse(data) if data else None
             if p and player is None and p.flags & 1:
                 player = p.player
-                print(f"Usando o jogador {player + 1} (primeiro Wiimote com guitarra).")
+                say(f"Usando o jogador {player + 1} (primeiro Wiimote com guitarra).")
             if p and p.player == player:
                 if discover:
                     wii = (addr[0], args.wii_port)
                     discover = False
-                    print(f"Wii encontrado em {addr[0]}")
+                    say(f"Wii encontrado em {addr[0]}")
                 strums = link.accept(p)
                 if strums is not None:
                     if last_packet is not None and connected:
@@ -850,21 +866,21 @@ def main(argv=None):
                     strums_total += strums
                     last_packet = now
                     if not connected:
-                        print("Conectado ao Wii!" + ("" if p.flags & 1 else " (guitarra nao detectada no Wiimote)"))
+                        say("Conectado ao Wii!" + ("" if p.flags & 1 else " (guitarra nao detectada no Wiimote)"))
                         if lost_at is not None:
                             gap = now - lost_at
                             drops.append(gap)
-                            print(f"  (ficou {gap:.1f} s sem sinal; queda {len(drops)} nesta sessao)")
+                            say(f"  (ficou {gap:.1f} s sem sinal; queda {len(drops)} nesta sessao)")
                             lost_at = None
                         if p.version < 2:
-                            print("  (app do Wii antigo: atualize o boot.dol para recuperar palhetadas perdidas)")
+                            say("  (app do Wii antigo: atualize o boot.dol para recuperar palhetadas perdidas)")
                         connected = True
                     active = actions(p, cfg)
                     if args.monitor:
                         on = " ".join(a for a, v in active.items() if v)
                         line = f"pitch={p.pitch:4d} roll={p.roll:4d} whammy={p.whammy:3d} | {on}"
                         if line != last_monitor:
-                            print(line)
+                            say(line)
                             last_monitor = line
                     else:
                         mapper.update(active, now, strums, p.strum_info)
@@ -874,24 +890,27 @@ def main(argv=None):
 
             if connected and last_packet and now - last_packet > RELEASE_TIMEOUT:
                 mapper.reset(now)
-                print(f"Sem sinal do Wii... (teclas soltas) [{time.strftime('%H:%M:%S')}]")
+                say(f"Sem sinal do Wii... (teclas soltas) [{time.strftime('%H:%M:%S')}]")
                 lost_at = last_packet
                 connected = False
                 link.reset()
 
             if args.stats and now - last_stats >= STATS_INTERVAL:
-                print("  " + link.summary() + " | " + pinger.summary())
+                sys.stdout.write("\r  " + link.live(pinger.rtt, len(drops)) + "    ")
+                sys.stdout.flush()
+                live[0] = True
                 last_stats = now
     except KeyboardInterrupt:
         pass
     finally:
         mapper.reset(time.monotonic())
         if link.received:
-            print("\n" + session_summary(connected_time, strums_total, link, pinger, drops))
+            say("\n" + session_summary(connected_time, strums_total, link, pinger, drops))
         high_res_timer(False)
         sock.close()
-        print("\n" + link.summary())
-        print("Saindo.")
+        if not link.received:
+            say("\n" + link.summary())
+        say("Saindo.")
 
 
 if __name__ == "__main__":
