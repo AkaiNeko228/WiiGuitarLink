@@ -56,7 +56,7 @@ typedef struct {
 	char msg[48];       /* erro, ou aviso de sucesso */
 } ui_update;
 
-#define APP_VERSION "1.2.1"
+#define APP_VERSION "1.2.2"
 
 /* temas da tela (botao 2 do Wiimote troca) */
 enum { THEME_CLASSIC = 0, THEME_PALCO, THEME_PAINEL, THEME_SOFA, THEME_RETRO, THEME_CANAL, THEME_COUNT };

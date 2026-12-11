@@ -2,7 +2,7 @@
 <app version="1">
   <name>WiiGuitar Link</name>
   <coder>AkaiNeko228</coder>
-  <version>1.2.1</version>
+  <version>1.2.2</version>
   <short_description>Guitarra do Wii no PC via rede</short_description>
   <long_description>Envia a guitarra do Guitar Hero (conectada no Wiimote) pela rede para o PC, que transforma em teclas para Clone Hero e Fortnite Festival.</long_description>
 </app>
